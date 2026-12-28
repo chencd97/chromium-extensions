@@ -10,50 +10,163 @@
   <body>
     <main>
       <header class="heading">
-        <h1>网页连点器</h1>
-        <span id="phase" class="phase">连接中</span>
+        <div class="heading-title">
+          <img src="icon.svg" width="28" height="28" alt="">
+          <h1>网页连点器</h1>
+        </div>
+        <div class="heading-actions">
+          <span id="phase" class="phase">连接中</span>
+          <button id="settings-toggle" type="button" class="icon-button" aria-label="设置" title="设置" aria-haspopup="dialog" aria-controls="settings-dialog">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 3h4l.5 2.6 1.7 1 2.5-.9 2 3.5-2 1.7v2.2l2 1.7-2 3.5-2.5-.9-1.7 1-.5 2.6h-4l-.5-2.6-1.7-1-2.5.9-2-3.5 2-1.7v-2.2l-2-1.7 2-3.5 2.5.9 1.7-1L10 3Z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
       </header>
 
-      <form id="settings">
-        <fieldset id="fields" aria-label="点击设置" disabled>
+      <form id="settings" novalidate>
+        <fieldset id="fields" aria-label="任务设置" disabled>
           <fieldset class="destination">
-            <legend>点击目标</legend>
+            <legend>任务模式</legend>
             <div class="mode-options">
               <label>
+                <input type="radio" name="mode" value="refresh">
+                <span>整页刷新</span>
+              </label>
+              <label>
                 <input type="radio" name="mode" value="button" checked>
-                <span>网页按钮</span>
+                <span>点击按钮</span>
               </label>
               <label>
                 <input type="radio" name="mode" value="coordinate">
-                <span>网页坐标</span>
+                <span>点击坐标</span>
               </label>
             </div>
           </fieldset>
 
-          <fieldset id="coordinates" class="coordinates" aria-label="视口坐标" hidden disabled>
-            <label for="x">X（像素）</label>
-            <label for="y">Y（像素）</label>
-            <input id="x" type="number" min="0" step="any" required aria-describedby="coordinate-origin">
-            <input id="y" type="number" min="0" step="any" required aria-describedby="coordinate-origin">
-            <p id="coordinate-origin">以网页可见区域左上角为原点。</p>
+          <fieldset id="refresh-settings" class="task-settings" aria-label="刷新设置" hidden disabled>
+            <div id="refresh-interval"></div>
+            <label class="check-option">
+              <input id="hard-refresh" type="checkbox" aria-describedby="hard-refresh-help">
+              清空缓存并硬性重新加载
+            </label>
+            <p class="hint" id="hard-refresh-help">只清理当前站点的 HTTP 缓存，保留 Cookie 和网站存储。</p>
           </fieldset>
 
-          <button id="pick" type="button" class="secondary">在网页上选取按钮</button>
+          <fieldset id="click-settings" class="task-settings" aria-label="点击设置">
+            <fieldset id="coordinates" class="coordinates" aria-label="视口坐标" hidden disabled>
+              <label for="x">X（像素）</label>
+              <label for="y">Y（像素）</label>
+              <input id="x" type="number" min="0" step="any" aria-describedby="coordinate-origin">
+              <input id="y" type="number" min="0" step="any" aria-describedby="coordinate-origin">
+              <p class="hint" id="coordinate-origin">以网页可见区域左上角为原点。</p>
+              <button id="add-coordinate" type="button" class="secondary">添加坐标</button>
+            </fieldset>
 
-          <label class="input-label" for="interval">点击间隔</label>
-          <div class="interval-input">
-            <input id="interval" type="number" min="0.001" max="2147483.647" step="any" value="1" required aria-describedby="interval-unit">
-            <span id="interval-unit">秒</span>
-          </div>
+            <button id="pick" type="button" class="secondary">在网页上选取按钮</button>
+
+            <section id="sequence" aria-labelledby="sequence-heading" hidden>
+              <h2 id="sequence-heading">点击顺序</h2>
+              <ol id="targets" class="targets"></ol>
+            </section>
+
+            <details id="repeat-settings" class="sequence-details" name="sequence-editor" open>
+              <summary class="sequence-summary">
+                <span class="step-marker" aria-hidden="true">↻</span>
+                <span id="repeat-title" class="sequence-label">点击间隔</span>
+                <span class="wait-preview" id="repeat-time"></span>
+              </summary>
+              <div id="repeat-interval" class="sequence-editor"></div>
+            </details>
+          </fieldset>
         </fieldset>
 
         <div id="countdown" class="countdown" hidden>
-          <span>距下次点击</span>
+          <span id="countdown-label"></span>
           <strong id="remaining"></strong>
         </div>
         <p id="feedback" class="feedback" role="status"></p>
-        <button id="toggle" type="submit" class="primary" disabled>开始点击</button>
+        <button id="toggle" type="submit" class="primary" disabled>开始任务</button>
       </form>
     </main>
+
+    <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+      <header class="settings-heading">
+        <h2 id="settings-title">设置</h2>
+        <form method="dialog">
+          <button type="submit" class="icon-button" aria-label="关闭设置" title="关闭" autofocus>
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <path d="m4 4 8 8M12 4l-8 8"/>
+            </svg>
+          </button>
+        </form>
+      </header>
+
+      <fieldset id="theme-fields" disabled>
+        <legend>主题</legend>
+        <div class="mode-options">
+          <label>
+            <input type="radio" name="theme" value="system" checked>
+            <span>跟随系统</span>
+          </label>
+          <label>
+            <input type="radio" name="theme" value="light">
+            <span>白天</span>
+          </label>
+          <label>
+            <input type="radio" name="theme" value="dark">
+            <span>暗黑</span>
+          </label>
+        </div>
+      </fieldset>
+      <p id="theme-status" class="hint" role="status" hidden></p>
+
+      <div class="settings-version">
+        <div class="version-row">
+          <span id="installed-version"></span>
+          <div class="version-actions">
+            <button id="check-update" type="button" class="secondary">检查更新</button>
+            <a class="icon-button" href="https://github.com/chencd97/chromium-extensions/tree/main/page-auto-clicker" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 打开项目" title="GitHub 项目">
+              <span class="github-icon" aria-hidden="true"></span>
+            </a>
+          </div>
+        </div>
+        <p id="update-status" class="hint" role="status" hidden></p>
+      </div>
+    </dialog>
+
+    <template id="duration-template">
+      <label class="input-label"></label>
+      <div class="interval-input">
+        <input type="number" min="100" max="2147483647" step="1" required>
+        <span class="interval-unit">毫秒</span>
+        <output class="equivalent"></output>
+      </div>
+      <div class="presets"></div>
+    </template>
+
+    <template id="target-template">
+      <li>
+        <div class="sequence-row">
+          <details class="sequence-details" name="sequence-editor">
+            <summary class="sequence-summary">
+              <span class="step-marker"></span>
+              <span class="sequence-label target-name"></span>
+            </summary>
+            <div class="sequence-editor target-delay"></div>
+          </details>
+          <div class="target-actions">
+            <button type="button" class="secondary move-up">上移</button>
+            <button type="button" class="secondary move-down">下移</button>
+            <button type="button" class="secondary remove-target">删除</button>
+          </div>
+        </div>
+        <div class="step-transition" hidden>
+          <span class="step-arrow" aria-hidden="true">↓</span>
+          <span class="wait-preview step-wait"></span>
+        </div>
+      </li>
+    </template>
   </body>
 </html>
