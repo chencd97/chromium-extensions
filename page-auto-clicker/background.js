@@ -1,16 +1,10 @@
 "use strict";
 
-const tabOperations = new Map();
+let settingsOperations = Promise.resolve();
 
-function enqueueSettings(tabId, operation) {
-  const task = (tabOperations.get(tabId) ?? Promise.resolve()).then(operation);
-  const settled = task.catch(() => {});
-  tabOperations.set(tabId, settled);
-  settled.then(() => {
-    if (tabOperations.get(tabId) === settled) {
-      tabOperations.delete(tabId);
-    }
-  });
+function enqueueSettings(operation) {
+  const task = settingsOperations.then(operation);
+  settingsOperations = task.catch(() => {});
   return task;
 }
 
@@ -20,9 +14,92 @@ async function pageKey(tabId, url) {
   return `page:${tabId}:${hash}`;
 }
 
-async function loadSettings(tabId, url) {
-  const key = await pageKey(tabId, url);
-  return (await chrome.storage.session.get(key))[key] ?? null;
+async function currentTask(tabId) {
+  const { activeTask } = await chrome.storage.session.get("activeTask");
+  if (!activeTask || (tabId !== undefined && activeTask.tabId !== tabId)) {
+    return null;
+  }
+
+  const tab = await chrome.tabs.get(activeTask.tabId).catch(() => null);
+  if (tab?.url && await pageKey(activeTask.tabId, tab.url) === activeTask.pageKey) {
+    return activeTask;
+  }
+
+  await chrome.storage.session.remove("activeTask");
+  return null;
+}
+
+async function pageSettings(tabId, message) {
+  const key = await pageKey(tabId, message.url);
+  const { activeTask, [key]: settings } = await chrome.storage.session.get(["activeTask", key]);
+
+  if (message.type === "load-page-settings") {
+    return { ok: true, settings: settings ?? null, taskId: activeTask?.pageKey === key ? activeTask.id : null };
+  }
+  if (message.type === "save-page-settings") {
+    if (activeTask?.pageKey === key) {
+      return { ok: false, error: "请先停止当前任务。" };
+    }
+    await chrome.storage.session.set({ [key]: message.settings });
+    return { ok: true };
+  }
+
+  if (await currentTask()) {
+    return { ok: false, error: "已有任务正在运行，请先停止当前任务。" };
+  }
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.url !== message.url) {
+    return { ok: false, error: "网页已切换，请在当前网页重新操作。" };
+  }
+
+  const task = { id: crypto.randomUUID(), tabId, pageKey: key };
+  await chrome.storage.session.set({ activeTask: task, [key]: message.settings });
+  return { ok: true, taskId: task.id };
+}
+
+async function reloadPage(tabId, message) {
+  const key = await pageKey(tabId, message.url);
+  const getTask = async () => {
+    const task = await currentTask(tabId);
+    return task?.pageKey === key && task.id === message.taskId ? task : null;
+  };
+  const settings = await enqueueSettings(async () => {
+    if (!(await getTask())) {
+      return null;
+    }
+    return (await chrome.storage.session.get(key))[key];
+  });
+
+  if (settings?.mode !== "refresh") {
+    return { ok: false };
+  }
+  if (settings.hardRefresh) {
+    const url = new URL(message.url);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return { ok: false, error: "强制刷新仅支持 HTTP 或 HTTPS 网页。" };
+    }
+    await chrome.browsingData.removeCache({ origins: [url.origin] });
+  }
+
+  return enqueueSettings(async () => {
+    if (!(await getTask())) {
+      return { ok: false };
+    }
+    await chrome.tabs.reload(tabId, { bypassCache: settings.hardRefresh === true });
+    return { ok: true };
+  });
+}
+
+async function stopTask(tabId, taskId) {
+  return enqueueSettings(async () => {
+    const { activeTask } = await chrome.storage.session.get("activeTask");
+    if (activeTask?.id === taskId && activeTask.tabId === tabId) {
+      await chrome.tabs.sendMessage(tabId, { type: "task-stopped", taskId }, { frameId: 0 }).catch(() => {});
+      await chrome.storage.session.remove("activeTask");
+      setBadge(tabId, null);
+    }
+    return { ok: true };
+  });
 }
 
 function badgeText(remainingMs) {
@@ -52,8 +129,20 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (sender.id !== chrome.runtime.id) {
+    return;
+  }
+  if (message.type === "stop-task" && sender.url === chrome.runtime.getURL("popup.html")) {
+    if (!Number.isInteger(message.tabId) || typeof message.taskId !== "string") {
+      reply({ ok: false });
+      return;
+    }
+    stopTask(message.tabId, message.taskId).then(reply, () => reply({ ok: false }));
+    return true;
+  }
+
   const tabId = sender.tab?.id;
-  if (sender.id !== chrome.runtime.id || tabId === undefined || sender.frameId !== 0) {
+  if (tabId === undefined || sender.frameId !== 0) {
     return;
   }
 
@@ -65,24 +154,21 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return;
   }
 
-  if (message.type !== "load-page-settings" && message.type !== "save-page-settings") {
+  if (message.type === "reload-page") {
+    reloadPage(tabId, message).then(reply, () => reply({ ok: false, error: "刷新失败，将按设定间隔重试。" }));
+    return true;
+  }
+  if (!["load-page-settings", "save-page-settings", "start-page-task"].includes(message.type)) {
     return;
   }
 
-  enqueueSettings(tabId, async () => {
-    if (message.type === "load-page-settings") {
-      return { ok: true, settings: await loadSettings(tabId, message.url) };
-    }
-    const key = await pageKey(tabId, message.url);
-    await chrome.storage.session.set({ [key]: message.settings });
-    return { ok: true };
-  }).then(reply, () => reply({ ok: false }));
+  enqueueSettings(() => pageSettings(tabId, message)).then(reply, () => reply({ ok: false }));
   return true;
 });
 
-async function restoreRunningPage(tabId, url) {
-  const settings = await enqueueSettings(tabId, () => loadSettings(tabId, url));
-  if (!settings?.running) {
+async function restoreRunningPage(tabId) {
+  const task = await enqueueSettings(() => currentTask(tabId));
+  if (!task) {
     return;
   }
 
@@ -94,17 +180,23 @@ async function restoreRunningPage(tabId, url) {
   }
 }
 
-chrome.tabs.onUpdated.addListener((tabId, changes, tab) => {
-  if (changes.status === "loading" || changes.discarded) {
+chrome.tabs.onUpdated.addListener((tabId, changes) => {
+  if (changes.status === "loading" || changes.discarded || changes.url) {
     setBadge(tabId, null);
   }
-  if (changes.status === "complete" && tab.url) {
-    restoreRunningPage(tabId, tab.url).catch(() => {});
+  if (changes.status === "complete") {
+    restoreRunningPage(tabId).catch(() => {});
+  } else if (changes.url) {
+    enqueueSettings(() => currentTask(tabId)).catch(() => {});
   }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  enqueueSettings(tabId, async () => {
+  enqueueSettings(async () => {
+    const { activeTask } = await chrome.storage.session.get("activeTask");
+    if (activeTask?.tabId === tabId) {
+      await chrome.storage.session.remove("activeTask");
+    }
     const keys = Object.keys(await chrome.storage.session.get(null));
     const tabKeys = keys.filter((key) => key.startsWith(`page:${tabId}:`));
     if (tabKeys.length > 0) {

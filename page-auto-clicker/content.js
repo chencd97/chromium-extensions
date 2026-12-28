@@ -8,41 +8,65 @@
 
   const buttonSelector = 'button, a[href], input, summary, [role="button"], [role="link"], [onclick]';
   const unavailableSelector = ':disabled, [inert], [aria-disabled="true"]';
-  const defaultSettings = { mode: "button", seconds: 1, point: null, buttonPath: null, running: false };
-  const commands = new Set(["status", "start", "pick", "stop", "cancel-pick"]);
+  const defaultWaitMs = 1000;
+  const commands = new Set(["status", "start", "pick", "save", "cancel-pick"]);
+  const selectedButtons = new Map();
   let page = null;
   let pageSequence = 0;
-  let selectedButton = null;
+  let buttonSequence = 0;
   let timerId = null;
-  let nextClickAt = null;
+  let nextActionAt = null;
+  let nextTargetIndex = 0;
+  let clickedTargetIndex = null;
+  let scheduledWaitMs = 0;
+  let stoppedTaskId = null;
   let lastRemainingMs = null;
   let picker = null;
   let notice = "";
   let commandQueue = Promise.resolve();
 
+  function validWait(ms) {
+    return Number.isInteger(ms) && ms >= 100 && ms <= 2147483647;
+  }
+
+  function readSettings(saved = {}) {
+    const oldWaitMs = Math.max(100, Math.round(saved.seconds * 1000));
+    const repeatMs = saved.repeatMs ?? (validWait(oldWaitMs) ? oldWaitMs : defaultWaitMs);
+    return {
+      mode: saved.mode ?? "button",
+      repeatMs,
+      refreshMs: saved.refreshMs ?? defaultWaitMs,
+      hardRefresh: saved.hardRefresh === true,
+      targets: saved.targets ?? {
+        button: saved.buttonPath
+          ? [{ id: "saved-button", label: "已选按钮", path: saved.buttonPath, waitMs: repeatMs }]
+          : [],
+        coordinate: saved.point ? [{ ...saved.point, waitMs: repeatMs }] : [],
+      },
+    };
+  }
+
   function countdownStep() {
-    return page.settings.seconds <= 1 ? 100 : 1000;
+    return scheduledWaitMs <= 1000 ? 100 : 1000;
   }
 
   function remainingTime() {
-    if (nextClickAt === null) {
+    if (nextActionAt === null) {
       return null;
     }
     const step = countdownStep();
-    const remainingMs = Math.max(0, nextClickAt - performance.now());
-    return Math.min(intervalMs(), Math.ceil(remainingMs / step) * step);
+    const remainingMs = Math.max(0, nextActionAt - performance.now());
+    return Math.min(scheduledWaitMs, Math.ceil(remainingMs / step) * step);
   }
 
   function getState() {
-    const { mode, seconds, point, buttonPath } = page?.settings ?? defaultSettings;
     return {
       pageId: page?.id ?? null,
       loading: page?.loading ?? true,
-      mode,
-      seconds,
-      point,
-      hasButton: buttonPath !== null,
-      running: nextClickAt !== null,
+      settings: page?.settings,
+      taskId: page?.taskId ?? null,
+      nextTargetIndex,
+      clickedTargetIndex,
       remainingMs: remainingTime(),
       picking: picker !== null,
       notice,
@@ -55,6 +79,18 @@
       lastRemainingMs = state.remainingMs;
       chrome.runtime.sendMessage({ type: "state-changed", state }).catch(() => {});
     }
+  }
+
+  function publishCountdown(remainingMs) {
+    lastRemainingMs = remainingMs;
+    chrome.runtime.sendMessage({
+      type: "countdown-changed",
+      pageId: page.id,
+      remainingMs,
+      nextTargetIndex,
+      clickedTargetIndex,
+      notice,
+    }).catch(() => {});
   }
 
   function setNotice(nextNotice) {
@@ -132,27 +168,63 @@
       window.clearTimeout(timerId);
       timerId = null;
     }
-    nextClickAt = null;
+    nextActionAt = null;
+    clickedTargetIndex = null;
   }
 
   function scheduleTick() {
-    const untilClick = Math.max(0, nextClickAt - performance.now());
+    const untilAction = Math.max(0, nextActionAt - performance.now());
     const step = countdownStep();
-    const untilCountdownChanges = untilClick % step || step;
-    timerId = window.setTimeout(tick, Math.ceil(Math.min(untilClick, untilCountdownChanges)));
+    const untilCountdownChanges = untilAction % step || step;
+    timerId = window.setTimeout(tick, Math.ceil(Math.min(untilAction, untilCountdownChanges)));
   }
 
-  function intervalMs() {
-    return Math.round(page.settings.seconds * 1000);
-  }
-
-  function startTimer() {
-    nextClickAt = performance.now() + intervalMs();
+  function scheduleAction(waitMs) {
+    scheduledWaitMs = waitMs;
+    nextActionAt = performance.now() + waitMs;
     scheduleTick();
   }
 
+  function startTimer(current) {
+    nextTargetIndex = 0;
+    clickedTargetIndex = null;
+    const { mode, refreshMs, repeatMs } = current.settings;
+    if (mode === "refresh" && document.readyState !== "complete") {
+      const taskId = current.taskId;
+      window.addEventListener("load", () => {
+        if (current === page && current.taskId === taskId) {
+          scheduleAction(refreshMs);
+          publishState();
+        }
+      }, { once: true });
+      return;
+    }
+    scheduleAction(mode === "refresh" ? refreshMs : repeatMs);
+  }
+
+  async function refreshPage(current) {
+    const taskId = current.taskId;
+    const response = await chrome.runtime.sendMessage({
+      type: "reload-page",
+      url: current.url,
+      taskId,
+    }).catch(() => ({ ok: false, error: "刷新失败，将按设定间隔重试。" }));
+
+    if (current !== page || current.url !== location.href || current.taskId !== taskId || response?.ok) {
+      return;
+    }
+    if (response?.error) {
+      notice = response.error;
+      scheduleAction(current.settings.refreshMs);
+    } else {
+      current.taskId = null;
+    }
+    publishState();
+  }
+
   function tick() {
-    if (nextClickAt === null) {
+    timerId = null;
+    if (nextActionAt === null) {
       return;
     }
     if (!chrome.runtime?.id) {
@@ -164,64 +236,85 @@
       return;
     }
 
-    const now = performance.now();
-    const due = now >= nextClickAt;
-    if (due) {
-      nextClickAt = now + intervalMs();
+    if (performance.now() >= nextActionAt) {
+      const current = page;
+      if (current.settings.mode === "refresh") {
+        stopTimer();
+        notice = "";
+        publishState();
+        refreshPage(current);
+        return;
+      }
+
+      const { mode, targets, repeatMs } = current.settings;
+      const sequence = targets[mode];
+      const step = sequence[nextTargetIndex];
+      const last = nextTargetIndex === sequence.length - 1;
+      const error = clickTarget(mode, step);
+      if (current !== page || current.url !== location.href) {
+        return;
+      }
+      notice = error;
+      clickedTargetIndex = error ? null : nextTargetIndex;
+      if (!error) {
+        nextTargetIndex = last ? 0 : nextTargetIndex + 1;
+      }
+      scheduleAction(last ? repeatMs : step.waitMs);
+      publishCountdown(remainingTime());
+      return;
     }
+
     scheduleTick();
     const remainingMs = remainingTime();
     if (remainingMs !== lastRemainingMs) {
-      lastRemainingMs = remainingMs;
-      chrome.runtime.sendMessage({ type: "countdown-changed", pageId: page.id, remainingMs }).catch(() => {});
-    }
-    if (due) {
-      clickTarget();
+      publishCountdown(remainingMs);
     }
   }
 
-  function clickTarget() {
-    const { mode, point, buttonPath } = page.settings;
+  function clickTarget(mode, step) {
     const buttonMode = mode === "button";
-    if (buttonMode && (!selectedButton?.isConnected || selectedButton.ownerDocument !== document)) {
-      selectedButton = findButton(buttonPath);
+    let target;
+    if (buttonMode) {
+      target = selectedButtons.get(step.id);
+      if (!target?.isConnected || target.ownerDocument !== document) {
+        target = findButton(step.path);
+        if (target) {
+          selectedButtons.set(step.id, target);
+        }
+      }
+    } else {
+      target = elementAtPoint(step.x, step.y);
     }
 
-    const target = buttonMode ? selectedButton : elementAtPoint(point.x, point.y);
     if (buttonMode && !target) {
-      setNotice("暂时找不到所选按钮，出现后会继续点击。");
-      return;
+      return "暂时找不到当前按钮，出现后会继续。";
     }
     if (!target || target.matches("iframe, frame")) {
-      setNotice("该坐标当前没有可点击的网页元素。");
-      return;
+      return "当前坐标没有可点击的网页元素。";
     }
     if (target.closest(unavailableSelector) || (buttonMode && (
       target.getClientRects().length === 0 || getComputedStyle(target).visibility !== "visible"
     ))) {
-      setNotice("目标暂不可用，恢复后会继续点击。");
-      return;
+      return "当前目标暂不可用，恢复后会继续。";
     }
 
-    setNotice("");
     if (buttonMode) {
       if (typeof target.click !== "function") {
-        setNotice("所选元素不支持按钮点击。");
-        return;
+        return "当前元素不支持按钮点击。";
       }
       target.click();
-      return;
+    } else {
+      target.dispatchEvent(new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        view: window,
+        detail: 1,
+        clientX: step.x,
+        clientY: step.y,
+      }));
     }
-
-    target.dispatchEvent(new MouseEvent("click", {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: window,
-      detail: 1,
-      clientX: point.x,
-      clientY: point.y,
-    }));
+    return "";
   }
 
   function closePicker() {
@@ -333,16 +426,34 @@
         return;
       }
 
+      const entry = { waitMs: defaultWaitMs };
       if (mode === "button") {
-        selectedButton = selectableElement(target);
-        current.settings.buttonPath = describeButton(selectedButton);
+        const button = selectableElement(target);
+        const caption = button.matches(buttonSelector) ? button.textContent.trim() : "";
+        entry.id = current.id + "-" + ++buttonSequence;
+        entry.path = describeButton(button);
+        entry.label = (button.getAttribute("aria-label") || caption || button.localName).replace(/\s+/g, " ").slice(0, 48);
+        selectedButtons.set(entry.id, button);
       } else {
-        current.settings.point = { x: event.clientX, y: event.clientY };
+        entry.x = event.clientX;
+        entry.y = event.clientY;
       }
       closePicker();
-      publishState();
-      saveSettings(current, current.settings).catch(() => {
-        if (current === page) {
+      commandQueue = commandQueue.then(async () => {
+        if (current !== page || current.url !== location.href) {
+          return;
+        }
+        const settings = withTargets(current.settings, mode, [...current.settings.targets[mode], entry]);
+        const response = await writeSettings(current, settings);
+        if (!response?.ok) {
+          throw new Error("Unable to save picked target");
+        }
+        if (current === page && current.url === location.href) {
+          current.settings = settings;
+          publishState();
+        }
+      }).catch(() => {
+        if (current === page && current.url === location.href) {
           setNotice("保存页面配置失败，请重新选取。");
         }
       });
@@ -362,15 +473,16 @@
     overlay.focus({ preventScroll: true });
   }
 
-  async function saveSettings(current, settings) {
-    const response = await chrome.runtime.sendMessage({
-      type: "save-page-settings",
+  function withTargets(settings, mode, targets) {
+    return { ...settings, targets: { ...settings.targets, [mode]: targets } };
+  }
+
+  function writeSettings(current, settings, type = "save-page-settings") {
+    return chrome.runtime.sendMessage({
+      type,
       url: current.url,
       settings,
     });
-    if (!response?.ok) {
-      throw new Error("Unable to save page settings");
-    }
   }
 
   async function restorePage(current) {
@@ -379,10 +491,11 @@
       if (!response?.ok) {
         throw new Error("Unable to load page settings");
       }
-      if (current === page && current.url === location.href && response.settings) {
-        current.settings = response.settings;
-        if (current.settings.running) {
-          startTimer();
+      if (current === page && current.url === location.href) {
+        current.settings = readSettings(response.settings ?? undefined);
+        current.taskId = response.taskId === stoppedTaskId ? null : response.taskId;
+        if (current.taskId) {
+          startTimer(current);
         }
       }
     } catch {
@@ -406,61 +519,99 @@
 
     stopTimer();
     closePicker();
-    selectedButton = null;
+    selectedButtons.clear();
     notice = "";
     const current = {
       url,
       id: `${performance.timeOrigin}-${++pageSequence}`,
       loading: true,
-      settings: { ...defaultSettings },
+      settings: readSettings(),
+      taskId: null,
     };
     page = current;
     current.ready = restorePage(current);
     return current.ready;
   }
 
+  function validPoint(point) {
+    return Number.isFinite(point?.x) && Number.isFinite(point.y) && point.x >= 0 && point.y >= 0;
+  }
+
+  function validTarget(mode, target) {
+    if (!validWait(target?.waitMs)) {
+      return false;
+    }
+    return mode === "coordinate" ? validPoint(target) : (
+      typeof target.id === "string" && typeof target.label === "string" &&
+      Array.isArray(target.path) && target.path.length > 0 && target.path.every((part) => typeof part === "string")
+    );
+  }
+
   async function configure(message, current) {
-    if (timerId !== null || picker) {
+    if (current.taskId || picker) {
       return "请先停止当前操作。";
     }
-    if (message.mode !== "button" && message.mode !== "coordinate") {
-      return "请选择点击目标类型。";
-    }
-    if (!Number.isFinite(message.seconds) || message.seconds < 0.001 || message.seconds > 2147483.647) {
-      return "请输入有效的点击间隔。";
-    }
+    const { mode, type } = message;
+    let settings = { ...current.settings, mode };
 
-    const settings = { ...current.settings, mode: message.mode, seconds: message.seconds };
-    if (message.type === "pick") {
-      current.settings = settings;
-      notice = "";
-      openPicker(current);
-      return "";
-    }
-
-    if (settings.mode === "button" && !settings.buttonPath) {
-      return "请先在网页上选取按钮。";
-    }
-    if (settings.mode === "coordinate") {
-      const { x, y } = message;
-      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
-        return "坐标需位于网页当前的可见区域内。";
+    if (mode === "refresh" && type === "start") {
+      if (!validWait(message.refreshMs)) {
+        return "请输入至少 100 毫秒的刷新间隔。";
       }
-      const target = elementAtPoint(x, y);
-      if (!target || target.matches("iframe, frame")) {
-        return "请选择主网页中可点击的位置。";
+      if (message.hardRefresh && !["http:", "https:"].includes(location.protocol)) {
+        return "强制刷新仅支持 HTTP 或 HTTPS 网页。";
       }
-      settings.point = { x, y };
+      settings.refreshMs = message.refreshMs;
+      settings.hardRefresh = message.hardRefresh === true;
+    } else if (mode === "button" || mode === "coordinate") {
+      if (!validWait(message.repeatMs) ||
+        !Array.isArray(message.targets) || message.targets.some((target) => !validTarget(mode, target))) {
+        return "请输入至少 100 毫秒的有效间隔。";
+      }
+      settings.repeatMs = message.repeatMs;
+      const targets = [...message.targets];
+      if (mode === "coordinate" && message.point) {
+        const { x, y } = message.point;
+        if (!validPoint(message.point) || x >= window.innerWidth || y >= window.innerHeight) {
+          return "坐标需位于网页当前的可见区域内。";
+        }
+        const target = elementAtPoint(x, y);
+        if (!target || target.matches("iframe, frame")) {
+          return "请选择主网页中可点击的位置。";
+        }
+        targets.push({ x, y, waitMs: defaultWaitMs });
+      }
+      if (type === "start" && targets.length === 0) {
+        return mode === "button" ? "请先在网页上选取按钮。" : "请先添加坐标。";
+      }
+      settings = withTargets(settings, mode, targets);
+    } else {
+      return "请选择任务模式。";
     }
 
-    settings.running = true;
-    await saveSettings(current, settings);
+    const response = await writeSettings(current, settings, type === "start" ? "start-page-task" : "save-page-settings");
+    if (!response?.ok) {
+      return response?.error ?? "保存页面配置失败，请重试。";
+    }
     if (current !== page || current.url !== location.href) {
       return "网页已切换，请在当前网页重新操作。";
     }
     current.settings = settings;
+    if (mode === "button") {
+      const ids = new Set(settings.targets.button.map((target) => target.id));
+      for (const id of selectedButtons.keys()) {
+        if (!ids.has(id)) {
+          selectedButtons.delete(id);
+        }
+      }
+    }
     notice = "";
-    startTimer();
+    if (type === "start" && response.taskId !== stoppedTaskId) {
+      current.taskId = response.taskId;
+      startTimer(current);
+    } else if (type === "pick") {
+      openPicker(current);
+    }
     publishState();
     return "";
   }
@@ -477,16 +628,11 @@
     switch (message.type) {
       case "start":
       case "pick":
+      case "save":
         return configure(message, current);
-      case "stop":
-        stopTimer();
-        notice = "";
-        current.settings.running = false;
-        publishState();
-        await saveSettings(current, current.settings);
-        return "";
       case "cancel-pick":
         closePicker();
+        publishState();
         return "";
       default:
         return "";
@@ -494,7 +640,21 @@
   }
 
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    if (sender.id !== chrome.runtime.id || !commands.has(message.type)) {
+    if (sender.id !== chrome.runtime.id) {
+      return;
+    }
+    if (message.type === "task-stopped") {
+      stoppedTaskId = message.taskId;
+      if (page?.taskId === stoppedTaskId) {
+        stopTimer();
+        page.taskId = null;
+        notice = "";
+        publishState();
+      }
+      reply({ ok: true });
+      return;
+    }
+    if (!commands.has(message.type)) {
       return;
     }
 
@@ -512,13 +672,12 @@
   window.addEventListener("pagehide", () => {
     stopTimer();
     closePicker();
-    selectedButton = null;
+    selectedButtons.clear();
     page = null;
     notice = "";
-    publishState();
   });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && nextClickAt !== null) {
+    if (!document.hidden && nextActionAt !== null) {
       window.clearTimeout(timerId);
       tick();
     }
