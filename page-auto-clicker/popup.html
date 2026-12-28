@@ -1,0 +1,59 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>网页连点器</title>
+    <link rel="stylesheet" href="popup.css">
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header class="heading">
+        <h1>网页连点器</h1>
+        <span id="phase" class="phase">连接中</span>
+      </header>
+
+      <form id="settings">
+        <fieldset id="fields" aria-label="点击设置" disabled>
+          <fieldset class="destination">
+            <legend>点击目标</legend>
+            <div class="mode-options">
+              <label>
+                <input type="radio" name="mode" value="button" checked>
+                <span>网页按钮</span>
+              </label>
+              <label>
+                <input type="radio" name="mode" value="coordinate">
+                <span>网页坐标</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset id="coordinates" class="coordinates" aria-label="视口坐标" hidden disabled>
+            <label for="x">X（像素）</label>
+            <label for="y">Y（像素）</label>
+            <input id="x" type="number" min="0" step="any" required aria-describedby="coordinate-origin">
+            <input id="y" type="number" min="0" step="any" required aria-describedby="coordinate-origin">
+            <p id="coordinate-origin">以网页可见区域左上角为原点。</p>
+          </fieldset>
+
+          <button id="pick" type="button" class="secondary">在网页上选取按钮</button>
+
+          <label class="input-label" for="interval">点击间隔</label>
+          <div class="interval-input">
+            <input id="interval" type="number" min="0.001" max="2147483.647" step="any" value="1" required aria-describedby="interval-unit">
+            <span id="interval-unit">秒</span>
+          </div>
+        </fieldset>
+
+        <div id="countdown" class="countdown" hidden>
+          <span>距下次点击</span>
+          <strong id="remaining"></strong>
+        </div>
+        <p id="feedback" class="feedback" role="status"></p>
+        <button id="toggle" type="submit" class="primary" disabled>开始点击</button>
+      </form>
+    </main>
+  </body>
+</html>
