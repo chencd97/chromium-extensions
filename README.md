@@ -12,7 +12,7 @@
 
 ## 插件介绍
 
-### [网页连点器 page-auto-clicker](./page-auto-clicker/)
+### [网页连点助手 page-auto-clicker](./page-auto-clicker/)
 
 定时刷新当前网页，或按配置的顺序点击网页按钮和坐标。三个模式同一时间只能运行一项，切换前先停止当前任务。
 

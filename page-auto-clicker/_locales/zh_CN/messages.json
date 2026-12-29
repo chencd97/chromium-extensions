@@ -1,6 +1,6 @@
 {
   "extensionName": {
-    "message": "网页连点器"
+    "message": "网页连点助手"
   },
   "extensionDescription": {
     "message": "定时刷新当前网页，或按顺序点击网页按钮和坐标。"
