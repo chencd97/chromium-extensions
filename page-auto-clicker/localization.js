@@ -2,7 +2,7 @@
   "use strict";
 
   const messages = {
-    extensionName: ["网页连点器", "Page Auto Clicker"],
+    extensionName: ["网页连点助手", "Page Auto Clicker"],
     settings: ["设置", "Settings"],
     closeSettings: ["关闭设置", "Close settings"],
     close: ["关闭", "Close"],
