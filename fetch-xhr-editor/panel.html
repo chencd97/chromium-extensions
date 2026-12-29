@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网页请求编辑器</title>
+  <link rel="stylesheet" href="panel.css">
+  <script src="panel.js" defer></script>
+</head>
+<body>
+  <header class="toolbar">
+    <h1>网页请求编辑器</h1>
+    <button id="open-settings" type="button">设置</button>
+  </header>
+
+  <main>
+    <form id="capture-form" class="card">
+      <label for="endpoints">接口地址</label>
+      <textarea id="endpoints" rows="3" aria-describedby="endpoint-hint"
+        placeholder="https://example.com/api/items" spellcheck="false" disabled></textarea>
+      <p id="endpoint-hint" class="hint">每行一个 HTTP(S) 地址，按协议、主机、端口和路径匹配，忽略查询参数。</p>
+      <div class="actions">
+        <button id="start-capture" class="primary" type="submit" disabled>拦截当前标签页</button>
+        <button id="stop-capture" type="button" hidden>停止拦截</button>
+      </div>
+      <p id="capture-status" class="hint" role="status" hidden></p>
+    </form>
+
+    <section id="pending-requests" class="card" aria-labelledby="pending-label" hidden>
+      <label id="pending-label" for="request-list">待处理请求</label>
+      <select id="request-list"></select>
+      <label for="request-body">请求体</label>
+      <textarea id="request-body" rows="10" spellcheck="false" autocomplete="off"></textarea>
+      <div class="actions">
+        <button id="send-original" type="button">原样发送</button>
+        <button id="send-edited" class="primary" type="button" disabled>修改后发送</button>
+      </div>
+      <p id="request-status" class="hint" role="status" hidden></p>
+      <p class="hint">停止拦截或关闭侧边栏会原样发送待处理请求。</p>
+    </section>
+  </main>
+
+  <dialog id="settings" class="card" aria-labelledby="settings-title">
+    <form method="dialog" class="toolbar">
+      <h2 id="settings-title">设置</h2>
+      <button type="submit">关闭</button>
+    </form>
+    <label for="theme">主题</label>
+    <select id="theme" disabled>
+      <option value="system">跟随系统</option>
+      <option value="light">白天</option>
+      <option value="dark">暗黑</option>
+    </select>
+    <p id="theme-status" class="hint" role="status" hidden></p>
+    <div class="version">
+      <div class="toolbar version-row">
+        <span id="installed-version"></span>
+        <div class="version-actions">
+          <button id="check-update" type="button">检查更新</button>
+          <a class="github-link" href="https://github.com/chencd97/chromium-extensions"
+            target="_blank" rel="noopener noreferrer" title="项目主页" aria-label="在 GitHub 打开项目主页">
+            <span class="github-icon" aria-hidden="true"></span>
+          </a>
+        </div>
+      </div>
+      <p id="update-status" class="hint" role="status" hidden></p>
+    </div>
+  </dialog>
+</body>
+</html>
