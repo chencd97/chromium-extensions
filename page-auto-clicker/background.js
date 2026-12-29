@@ -38,18 +38,18 @@ async function pageSettings(tabId, message) {
   }
   if (message.type === "save-page-settings") {
     if (activeTask?.pageKey === key) {
-      return { ok: false, error: "请先停止当前任务。" };
+      return { ok: false, error: "stopCurrentTask" };
     }
     await chrome.storage.session.set({ [key]: message.settings });
     return { ok: true };
   }
 
   if (await currentTask()) {
-    return { ok: false, error: "已有任务正在运行，请先停止当前任务。" };
+    return { ok: false, error: "taskAlreadyRunning" };
   }
   const tab = await chrome.tabs.get(tabId);
   if (tab.url !== message.url) {
-    return { ok: false, error: "网页已切换，请在当前网页重新操作。" };
+    return { ok: false, error: "pageChanged" };
   }
 
   const task = { id: crypto.randomUUID(), tabId, pageKey: key };
@@ -76,7 +76,7 @@ async function reloadPage(tabId, message) {
   if (settings.hardRefresh) {
     const url = new URL(message.url);
     if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return { ok: false, error: "强制刷新仅支持 HTTP 或 HTTPS 网页。" };
+      return { ok: false, error: "hardRefreshUnsupported" };
     }
     await chrome.browsingData.removeCache({ origins: [url.origin] });
   }
@@ -155,7 +155,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
 
   if (message.type === "reload-page") {
-    reloadPage(tabId, message).then(reply, () => reply({ ok: false, error: "刷新失败，将按设定间隔重试。" }));
+    reloadPage(tabId, message).then(reply, () => reply({ ok: false, error: "refreshFailed" }));
     return true;
   }
   if (!["load-page-settings", "save-page-settings", "start-page-task"].includes(message.type)) {
@@ -176,7 +176,7 @@ async function restoreRunningPage(tabId) {
   if (response?.state) {
     setBadge(tabId, response.state.remainingMs);
   } else {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["localization.js", "content.js"] });
   }
 }
 

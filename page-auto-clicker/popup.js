@@ -1,5 +1,6 @@
 "use strict";
 
+const { resolveLanguage, translate } = globalThis.pageAutoClickerI18n;
 const form = document.querySelector("#settings");
 const fields = document.querySelector("#fields");
 const coordinates = document.querySelector("#coordinates");
@@ -29,13 +30,11 @@ const settingsToggle = document.querySelector("#settings-toggle");
 const settingsDialog = document.querySelector("#settings-dialog");
 const themeFields = document.querySelector("#theme-fields");
 const themeStatus = document.querySelector("#theme-status");
+const languageFields = document.querySelector("#language-fields");
+const languageStatus = document.querySelector("#language-status");
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
 const installedVersion = chrome.runtime.getManifest().version;
 const remoteManifest = "https://raw.githubusercontent.com/chencd97/chromium-extensions/main/page-auto-clicker/manifest.json";
-
-const refreshInput = mountDuration(document.querySelector("#refresh-interval"), "refresh-ms", "刷新间隔", 1000);
-const repeatInput = mountDuration(document.querySelector("#repeat-interval"), "repeat-ms", "点击间隔", 1000);
-document.querySelector("#installed-version").textContent = "版本 " + installedVersion;
 
 let tabId;
 let state = {};
@@ -45,6 +44,37 @@ let connecting = false;
 let pending = false;
 let error = "";
 let theme = "system";
+let languagePreference = "browser";
+let locale = resolveLanguage(languagePreference);
+
+const refreshInput = mountDuration(document.querySelector("#refresh-interval"), "refresh-ms", "refreshInterval", 1000);
+const repeatInput = mountDuration(document.querySelector("#repeat-interval"), "repeat-ms", "clickInterval", 1000);
+document.querySelector("#installed-version").dataset.i18nValue = installedVersion;
+
+function text(key, ...values) {
+  return translate(locale, key, ...values);
+}
+
+function localize(root) {
+  for (const element of root.querySelectorAll("[data-i18n], [data-i18n-label], [data-i18n-title]")) {
+    const { i18n, i18nLabel, i18nTitle, i18nValue } = element.dataset;
+    if (i18n) {
+      element.textContent = text(i18n, i18nValue);
+    }
+    if (i18nLabel) {
+      element.setAttribute("aria-label", text(i18nLabel, i18nValue));
+    }
+    if (i18nTitle) {
+      element.title = text(i18nTitle, i18nValue);
+    }
+  }
+}
+
+function setMessage(element, key, value = "") {
+  element.dataset.i18n = key;
+  element.dataset.i18nValue = value;
+  element.textContent = text(key, value);
+}
 
 function applyTheme() {
   const dark = theme === "dark" || (theme === "system" && systemTheme.matches);
@@ -59,40 +89,68 @@ function selectTheme(value) {
   applyTheme();
 }
 
-async function loadTheme() {
+function selectLanguage(value) {
+  const choice = Array.from(languageFields.querySelectorAll("input")).find((input) => input.value === value)
+    ?? languageFields.querySelector('[value="browser"]');
+  choice.checked = true;
+  languagePreference = choice.value;
+  locale = resolveLanguage(languagePreference);
+  document.documentElement.lang = locale;
+  localize(document);
+
+  for (const input of form.querySelectorAll(".interval-input input")) {
+    showSeconds(input);
+  }
+  showWait(repeatTime, repeatInput);
+  for (const row of targetsList.children) {
+    const input = row.querySelector(".target-delay input");
+    if (input) {
+      showWait(row.querySelector(".step-wait"), input, "stepWaitSummary");
+    }
+  }
+  render();
+}
+
+async function loadPreferences() {
   applyTheme();
+  selectLanguage("browser");
   try {
-    const { popupTheme } = await chrome.storage.local.get("popupTheme");
+    const { popupTheme, popupLanguage } = await chrome.storage.local.get(["popupTheme", "popupLanguage"]);
     selectTheme(popupTheme);
+    selectLanguage(popupLanguage);
   } catch {
-    themeStatus.textContent = "读取主题失败，当前跟随系统。";
+    setMessage(themeStatus, "themeReadFailed");
+    setMessage(languageStatus, "languageReadFailed");
     themeStatus.hidden = false;
+    languageStatus.hidden = false;
   } finally {
     themeFields.disabled = false;
+    languageFields.disabled = false;
   }
 }
 
 function showSeconds(input) {
   const value = input.valueAsNumber;
   const equivalent = input.parentElement.querySelector("output");
-  equivalent.value = Number.isFinite(value) ? value / 1000 + " 秒" : "";
+  equivalent.value = Number.isFinite(value) ? text("seconds", value / 1000) : "";
 }
 
 function fillDuration(input, value) {
   input.value = value;
+  input.setCustomValidity("");
   showSeconds(input);
 }
 
-function showWait(preview, input, prefix = "") {
+function showWait(preview, input, message = "intervalSummary") {
   const ms = input.valueAsNumber;
-  const text = Number.isFinite(ms) && input.validity.valid
-    ? prefix + ms + " ms · " + ms / 1000 + " 秒"
-    : "待填写有效间隔";
-  preview.textContent = text;
-  preview.title = text;
+  const formatted = Number.isFinite(ms) && input.validity.valid
+    ? text(message, ms, ms / 1000)
+    : text("invalidInterval");
+  preview.textContent = formatted;
+  preview.title = formatted;
 }
 
-function mountDuration(container, id, label, value) {
+function mountDuration(container, id, labelKey, value) {
   const fragment = durationTemplate.content.cloneNode(true);
   const input = fragment.querySelector("input");
   const labelElement = fragment.querySelector("label");
@@ -100,8 +158,11 @@ function mountDuration(container, id, label, value) {
   const equivalent = fragment.querySelector("output");
   const buttons = fragment.querySelector(".presets");
 
-  labelElement.textContent = label;
+  labelElement.dataset.i18n = labelKey;
   labelElement.htmlFor = id;
+  labelElement.id = id + "-label";
+  buttons.setAttribute("role", "group");
+  buttons.setAttribute("aria-labelledby", labelElement.id);
   input.id = id;
   unit.id = id + "-unit";
   equivalent.id = id + "-seconds";
@@ -113,8 +174,9 @@ function mountDuration(container, id, label, value) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "secondary";
-    button.textContent = seconds + "秒";
-    button.setAttribute("aria-label", label + "设为 " + seconds + " 秒");
+    button.dataset.i18n = "presetSeconds";
+    button.dataset.i18nLabel = "setIntervalTo";
+    button.dataset.i18nValue = seconds;
     button.addEventListener("click", () => {
       input.value = seconds * 1000;
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -122,6 +184,7 @@ function mountDuration(container, id, label, value) {
     buttons.append(button);
   }
 
+  localize(fragment);
   container.replaceChildren(fragment);
   fillDuration(input, value);
   return input;
@@ -136,8 +199,8 @@ function renderTargets() {
     repeatSettings.open = !state.taskId && !looping;
   }
   repeatSettings.dataset.loop = String(looping);
-  repeatTitle.textContent = looping ? "回到第 1 项" : "点击间隔";
-  repeatInput.labels[0].textContent = looping ? "每轮结束后等待" : "点击间隔";
+  setMessage(repeatTitle, looping ? "repeatFromFirst" : "clickInterval");
+  setMessage(repeatInput.labels[0], looping ? "repeatDelay" : "clickInterval");
   showWait(repeatTime, repeatInput);
 
   const rows = document.createDocumentFragment();
@@ -145,10 +208,14 @@ function renderTargets() {
     const row = targetTemplate.content.cloneNode(true);
     const name = mode === "button" ? target.label : "X " + target.x + " · Y " + target.y;
     const nameElement = row.querySelector(".target-name");
-    row.querySelector(".step-marker").textContent = index + 1;
+    const position = index + 1;
+    row.querySelector(".step-marker").textContent = position;
     nameElement.textContent = name;
     nameElement.title = name;
-    const position = "第 " + (index + 1) + " 项";
+    if (mode === "button" && target.id === "saved-button") {
+      nameElement.dataset.i18n = "savedButton";
+      nameElement.dataset.i18nTitle = "savedButton";
+    }
     const up = row.querySelector(".move-up");
     const down = row.querySelector(".move-down");
     const remove = row.querySelector(".remove-target");
@@ -156,12 +223,13 @@ function renderTargets() {
 
     up.disabled = index === 0;
     down.disabled = last;
-    up.setAttribute("aria-label", "上移" + position);
-    down.setAttribute("aria-label", "下移" + position);
-    remove.setAttribute("aria-label", "删除" + position);
+    up.dataset.i18nValue = position;
+    down.dataset.i18nValue = position;
+    remove.dataset.i18nValue = position;
     up.addEventListener("click", () => editTargets(index, -1));
     down.addEventListener("click", () => editTargets(index, 1));
     remove.addEventListener("click", () => editTargets(index, 0));
+    localize(row);
 
     if (last) {
       const details = row.querySelector("details");
@@ -170,13 +238,13 @@ function renderTargets() {
       item.append(...details.querySelector("summary").children);
       details.replaceWith(item);
     } else {
-      const input = mountDuration(row.querySelector(".target-delay"), "wait-" + index, "点击后等待", target.waitMs);
+      const input = mountDuration(row.querySelector(".target-delay"), "wait-" + index, "afterClickDelay", target.waitMs);
       const preview = row.querySelector(".step-wait");
       row.querySelector(".step-transition").hidden = false;
-      showWait(preview, input, "等待 ");
+      showWait(preview, input, "stepWaitSummary");
       input.addEventListener("input", () => {
         target.waitMs = input.valueAsNumber;
-        showWait(preview, input, "等待 ");
+        showWait(preview, input, "stepWaitSummary");
       });
     }
     rows.append(row);
@@ -202,13 +270,13 @@ function renderCountdown() {
   }
   const { mode, targets } = state.settings;
   if (mode === "refresh") {
-    countdownLabel.textContent = state.remainingMs === null ? "正在刷新或等待页面加载" : "距下次刷新";
+    countdownLabel.textContent = text(state.remainingMs === null ? "waitingForPage" : "untilRefresh");
   } else {
     countdownLabel.textContent = targets[mode].length > 1
-      ? "距第 " + (state.nextTargetIndex + 1) + " 项点击"
-      : "距下次点击";
+      ? text("untilStep", state.nextTargetIndex + 1)
+      : text("untilClick");
   }
-  remaining.textContent = state.remainingMs === null ? "" : state.remainingMs / 1000 + " 秒";
+  remaining.textContent = state.remainingMs === null ? "" : text("seconds", state.remainingMs / 1000);
 }
 
 function render() {
@@ -223,26 +291,26 @@ function render() {
   refreshSettings.hidden = refreshSettings.disabled = !useRefresh;
   clickSettings.hidden = clickSettings.disabled = useRefresh;
   coordinates.hidden = coordinates.disabled = !useCoordinates;
-  pick.textContent = useCoordinates ? "在网页上选取坐标" : "在网页上选取按钮";
+  pick.textContent = text(useCoordinates ? "pickCoordinates" : "pickButton");
 
   toggle.disabled = pending || (!taskId && (!ready || (!picking && mode === "button" && !draftTargets.button.length)));
-  toggle.textContent = taskId ? "停止任务" : picking ? "取消选取" : useRefresh ? "开始刷新" : "开始点击";
+  toggle.textContent = text(taskId ? "stopTask" : picking ? "cancelPick" : useRefresh ? "startRefresh" : "startClick");
   renderCountdown();
 
   phase.dataset.phase = taskId ? "running" : picking ? "picking" : "idle";
   if (!ready && !taskId) {
-    phase.textContent = error ? "无法连接" : "连接中";
+    phase.textContent = text(error ? "disconnected" : "connecting");
   } else {
-    phase.textContent = taskId ? "运行中" : picking ? "选取中" : "已停止";
+    phase.textContent = text(taskId ? "running" : picking ? "picking" : "stopped");
   }
 
   feedback.dataset.error = String(Boolean(error));
   if (error || notice) {
-    feedback.textContent = error || notice;
+    feedback.textContent = text(error || notice);
   } else if (picking) {
-    feedback.textContent = "点击网页选取目标，按 Esc 取消。";
+    feedback.textContent = text("pickInstruction");
   } else if (ready && mode === "button" && draftTargets.button.length === 0) {
-    feedback.textContent = "请先在网页上选取按钮。";
+    feedback.textContent = text("pickFirst");
   } else {
     feedback.textContent = "";
   }
@@ -290,7 +358,7 @@ async function connect() {
     try {
       response = await send({ type: "status" });
     } catch {
-      await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["localization.js", "content.js"] });
       response = await send({ type: "status" });
     }
 
@@ -299,7 +367,7 @@ async function connect() {
     connected = true;
   } catch {
     connected = false;
-    error = "无法访问当前页面，请在普通网页上重新打开扩展。";
+    error = "pageUnavailable";
   } finally {
     connecting = false;
     render();
@@ -318,7 +386,7 @@ async function command(type, settings = {}) {
       const taskId = state.taskId;
       const reply = await chrome.runtime.sendMessage({ type: "stop-task", tabId, taskId });
       if (!reply?.ok) {
-        error = "停止失败，请重试。";
+        error = "stopFailed";
       } else if (state.taskId === taskId) {
         state.taskId = null;
         state.notice = "";
@@ -338,11 +406,19 @@ async function command(type, settings = {}) {
     return !error;
   } catch {
     connected = false;
-    error = "已与网页断开连接，请重新打开扩展。";
+    error = "pageDisconnected";
   } finally {
     pending = false;
     render();
   }
+}
+
+function reportInputValidity(input, key) {
+  input.setCustomValidity("");
+  if (!input.validity.valid) {
+    input.setCustomValidity(text(key, input.min, input.max));
+  }
+  return input.reportValidity();
 }
 
 function readClickSettings(removingIndex = -1) {
@@ -352,7 +428,7 @@ function readClickSettings(removingIndex = -1) {
     .find((input) => input !== removedInput && !input.validity.valid);
   if (invalid) {
     invalid.closest("details").open = true;
-    invalid.reportValidity();
+    reportInputValidity(invalid, "durationValidation");
     return null;
   }
   return {
@@ -382,15 +458,21 @@ async function editTargets(index, offset) {
 
 function readPoint() {
   if (x.value === "" || y.value === "") {
-    error = "请输入 X 和 Y 坐标。";
+    error = "missingCoordinates";
     render();
     return null;
   }
-  if (!x.reportValidity() || !y.reportValidity()) {
+  if (!reportInputValidity(x, "coordinateValidation") || !reportInputValidity(y, "coordinateValidation")) {
     return null;
   }
   return { x: x.valueAsNumber, y: y.valueAsNumber };
 }
+
+form.addEventListener("input", (event) => {
+  if (event.target.type === "number") {
+    event.target.setCustomValidity("");
+  }
+}, true);
 
 form.addEventListener("input", (event) => {
   error = "";
@@ -405,7 +487,7 @@ repeatInput.addEventListener("input", () => showWait(repeatTime, repeatInput));
 pick.addEventListener("click", () => {
   const settings = readClickSettings();
   if (settings) {
-    command("pick", settings);
+    command("pick", { ...settings, pickerLanguage: locale });
   }
 });
 
@@ -426,7 +508,7 @@ form.addEventListener("submit", (event) => {
   }
 
   if (form.elements.mode.value === "refresh") {
-    if (refreshInput.reportValidity()) {
+    if (reportInputValidity(refreshInput, "durationValidation")) {
       command("start", { mode: "refresh", refreshMs: refreshInput.valueAsNumber, hardRefresh: hardRefresh.checked });
     }
     return;
@@ -501,7 +583,7 @@ function compareVersions(first, second) {
 checkUpdate.addEventListener("click", async () => {
   checkUpdate.disabled = true;
   updateStatus.hidden = false;
-  updateStatus.textContent = "正在检查更新…";
+  setMessage(updateStatus, "updateChecking");
   try {
     const response = await fetch(remoteManifest, {
       cache: "no-store",
@@ -515,14 +597,14 @@ checkUpdate.addEventListener("click", async () => {
     const { version } = await response.json();
     const comparison = compareVersions(version, installedVersion);
     if (comparison > 0) {
-      updateStatus.textContent = "发现新版本 " + version + "。";
+      setMessage(updateStatus, "updateFound", version);
     } else if (comparison === 0) {
-      updateStatus.textContent = "当前已是最新版本。";
+      setMessage(updateStatus, "updateCurrent");
     } else {
-      updateStatus.textContent = "本地版本较新，GitHub 上为 " + version + "。";
+      setMessage(updateStatus, "updateLocalNewer", version);
     }
   } catch {
-    updateStatus.textContent = "无法获取 GitHub 版本，请检查网络后重试。";
+    setMessage(updateStatus, "updateFailed");
   } finally {
     checkUpdate.disabled = false;
   }
@@ -541,13 +623,29 @@ themeFields.addEventListener("change", async (event) => {
     await chrome.storage.local.set({ popupTheme: theme });
   } catch {
     selectTheme(previousTheme);
-    themeStatus.textContent = "保存主题失败，请重试。";
+    setMessage(themeStatus, "themeSaveFailed");
     themeStatus.hidden = false;
   } finally {
     themeFields.disabled = false;
   }
 });
 
+languageFields.addEventListener("change", async (event) => {
+  const previousPreference = languagePreference;
+  languageFields.disabled = true;
+  languageStatus.hidden = true;
+  selectLanguage(event.target.value);
+  try {
+    await chrome.storage.local.set({ popupLanguage: languagePreference });
+  } catch {
+    selectLanguage(previousPreference);
+    setMessage(languageStatus, "languageSaveFailed");
+    languageStatus.hidden = false;
+  } finally {
+    languageFields.disabled = false;
+  }
+});
+
 systemTheme.addEventListener("change", applyTheme);
-loadTheme();
+loadPreferences();
 connect();
