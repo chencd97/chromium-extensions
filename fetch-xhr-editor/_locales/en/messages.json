@@ -1,0 +1,8 @@
+{
+  "extensionName": {
+    "message": "Web Request Editor"
+  },
+  "extensionDescription": {
+    "message": "Pause page Fetch and XHR requests by endpoint URL and edit their bodies before sending."
+  }
+}
