@@ -6,6 +6,7 @@
   }
   globalThis.pageAutoClickerAttached = true;
 
+  const { resolveLanguage, translate } = globalThis.pageAutoClickerI18n;
   const buttonSelector = 'button, a[href], input, summary, [role="button"], [role="link"], [onclick]';
   const unavailableSelector = ':disabled, [inert], [aria-disabled="true"]';
   const defaultWaitMs = 1000;
@@ -208,7 +209,7 @@
       type: "reload-page",
       url: current.url,
       taskId,
-    }).catch(() => ({ ok: false, error: "刷新失败，将按设定间隔重试。" }));
+    }).catch(() => ({ ok: false, error: "refreshFailed" }));
 
     if (current !== page || current.url !== location.href || current.taskId !== taskId || response?.ok) {
       return;
@@ -287,20 +288,20 @@
     }
 
     if (buttonMode && !target) {
-      return "暂时找不到当前按钮，出现后会继续。";
+      return "buttonNotFound";
     }
     if (!target || target.matches("iframe, frame")) {
-      return "当前坐标没有可点击的网页元素。";
+      return "noElementAtPoint";
     }
     if (target.closest(unavailableSelector) || (buttonMode && (
       target.getClientRects().length === 0 || getComputedStyle(target).visibility !== "visible"
     ))) {
-      return "当前目标暂不可用，恢复后会继续。";
+      return "targetUnavailable";
     }
 
     if (buttonMode) {
       if (typeof target.click !== "function") {
-        return "当前元素不支持按钮点击。";
+        return "unsupportedClick";
       }
       target.click();
     } else {
@@ -325,7 +326,7 @@
     }
   }
 
-  function openPicker(current) {
+  function openPicker(current, preference) {
     const { mode } = current.settings;
     const overlay = document.createElement("div");
     const shadow = overlay.attachShadow({ mode: "closed" });
@@ -353,7 +354,10 @@
         color: white;
         box-shadow: 0 3px 15px #0004;
         font: 14px/1.4 system-ui, sans-serif;
-        white-space: nowrap;
+        box-sizing: border-box;
+        width: max-content;
+        max-width: calc(100% - 24px);
+        text-align: center;
         pointer-events: none;
       }
       .highlight {
@@ -368,7 +372,13 @@
     `);
     shadow.adoptedStyleSheets = [stylesheet];
     const hint = document.createElement("span");
-    hint.textContent = mode === "button" ? "点击要选取的按钮 · Esc 取消" : "点击要记录的位置 · Esc 取消";
+    let locale = resolveLanguage(preference);
+    let hintKey = mode === "button" ? "pickButtonHint" : "pickPointHint";
+    function showHint() {
+      hint.lang = locale;
+      hint.textContent = translate(locale, hintKey);
+    }
+    showHint();
     const highlight = document.createElement("div");
     highlight.className = "highlight";
     highlight.hidden = true;
@@ -377,6 +387,17 @@
     const events = new AbortController();
     const options = { capture: true, signal: events.signal };
     picker = { overlay, events };
+
+    const updatePickerLanguage = (changes, area) => {
+      if (area === "local" && changes.popupLanguage) {
+        locale = resolveLanguage(changes.popupLanguage.newValue);
+        showHint();
+      }
+    };
+    chrome.storage.onChanged.addListener(updatePickerLanguage);
+    events.signal.addEventListener("abort", () => {
+      chrome.storage.onChanged.removeListener(updatePickerLanguage);
+    }, { once: true });
 
     if (mode === "button") {
       overlay.addEventListener("pointermove", (event) => {
@@ -422,7 +443,8 @@
 
       const target = elementUnderPicker(overlay, event.clientX, event.clientY);
       if (!target || target.matches("iframe, frame")) {
-        hint.textContent = "请选择主网页中的目标 · Esc 取消";
+        hintKey = "pickMainPageHint";
+        showHint();
         return;
       }
 
@@ -454,7 +476,7 @@
         }
       }).catch(() => {
         if (current === page && current.url === location.href) {
-          setNotice("保存页面配置失败，请重新选取。");
+          setNotice("savePickedFailed");
         }
       });
     }, options);
@@ -501,7 +523,7 @@
     } catch {
       if (current === page) {
         current.loadFailed = true;
-        notice = "读取页面配置失败，请重新打开扩展。";
+        notice = "pageSettingsReadFailed";
       }
     }
     current.loading = false;
@@ -549,52 +571,52 @@
 
   async function configure(message, current) {
     if (current.taskId || picker) {
-      return "请先停止当前操作。";
+      return "stopCurrentOperation";
     }
     const { mode, type } = message;
     let settings = { ...current.settings, mode };
 
     if (mode === "refresh" && type === "start") {
       if (!validWait(message.refreshMs)) {
-        return "请输入至少 100 毫秒的刷新间隔。";
+        return "invalidRefreshInterval";
       }
       if (message.hardRefresh && !["http:", "https:"].includes(location.protocol)) {
-        return "强制刷新仅支持 HTTP 或 HTTPS 网页。";
+        return "hardRefreshUnsupported";
       }
       settings.refreshMs = message.refreshMs;
       settings.hardRefresh = message.hardRefresh === true;
     } else if (mode === "button" || mode === "coordinate") {
       if (!validWait(message.repeatMs) ||
         !Array.isArray(message.targets) || message.targets.some((target) => !validTarget(mode, target))) {
-        return "请输入至少 100 毫秒的有效间隔。";
+        return "invalidClickInterval";
       }
       settings.repeatMs = message.repeatMs;
       const targets = [...message.targets];
       if (mode === "coordinate" && message.point) {
         const { x, y } = message.point;
         if (!validPoint(message.point) || x >= window.innerWidth || y >= window.innerHeight) {
-          return "坐标需位于网页当前的可见区域内。";
+          return "pointOutsideViewport";
         }
         const target = elementAtPoint(x, y);
         if (!target || target.matches("iframe, frame")) {
-          return "请选择主网页中可点击的位置。";
+          return "pointNotClickable";
         }
         targets.push({ x, y, waitMs: defaultWaitMs });
       }
       if (type === "start" && targets.length === 0) {
-        return mode === "button" ? "请先在网页上选取按钮。" : "请先添加坐标。";
+        return mode === "button" ? "pickFirst" : "addPointFirst";
       }
       settings = withTargets(settings, mode, targets);
     } else {
-      return "请选择任务模式。";
+      return "selectMode";
     }
 
     const response = await writeSettings(current, settings, type === "start" ? "start-page-task" : "save-page-settings");
     if (!response?.ok) {
-      return response?.error ?? "保存页面配置失败，请重试。";
+      return response?.error ?? "pageSettingsSaveFailed";
     }
     if (current !== page || current.url !== location.href) {
-      return "网页已切换，请在当前网页重新操作。";
+      return "pageChanged";
     }
     current.settings = settings;
     if (mode === "button") {
@@ -610,7 +632,7 @@
       current.taskId = response.taskId;
       startTimer(current);
     } else if (type === "pick") {
-      openPicker(current);
+      openPicker(current, message.pickerLanguage);
     }
     publishState();
     return "";
@@ -622,7 +644,7 @@
       return "";
     }
     if (page !== current || current.url !== location.href || message.pageId !== current.id) {
-      return "网页已切换，请在当前网页重新操作。";
+      return "pageChanged";
     }
 
     switch (message.type) {
@@ -662,7 +684,7 @@
     commandQueue = response.catch(() => {});
     response.then(
       (error) => reply({ state: getState(), error }),
-      () => reply({ state: getState(), error: "保存页面配置失败，请重试。" }),
+      () => reply({ state: getState(), error: "pageSettingsSaveFailed" }),
     );
     return true;
   });
