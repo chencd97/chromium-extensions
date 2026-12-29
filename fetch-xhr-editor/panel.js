@@ -1,3 +1,4 @@
+const { resolveLanguage, translate } = globalThis.requestEditorI18n;
 const captureForm = document.querySelector("#capture-form");
 const endpoints = document.querySelector("#endpoints");
 const startCapture = document.querySelector("#start-capture");
@@ -13,6 +14,8 @@ const requestStatus = document.querySelector("#request-status");
 const settings = document.querySelector("#settings");
 const theme = document.querySelector("#theme");
 const themeStatus = document.querySelector("#theme-status");
+const language = document.querySelector("#language");
+const languageStatus = document.querySelector("#language-status");
 const checkUpdate = document.querySelector("#check-update");
 const updateStatus = document.querySelector("#update-status");
 
@@ -24,12 +27,25 @@ let port = null;
 let phase = "idle";
 let settingsLoaded = false;
 let savedTheme = "system";
+let savedLanguage = "browser";
+let locale = "en";
 
-document.querySelector("#installed-version").textContent = "版本 " + installedVersion;
+document.querySelector("#installed-version").dataset.i18nValue = installedVersion;
 
-function showStatus(element, message = "", error = false) {
-  element.textContent = message;
-  element.hidden = !message;
+function renderMessage(element) {
+  const { i18n: key, i18nValue: value } = element.dataset;
+  element.textContent = key ? translate(locale, key, value) : "";
+}
+
+function setMessage(element, key, value = "") {
+  element.dataset.i18n = key;
+  element.dataset.i18nValue = value;
+  renderMessage(element);
+}
+
+function showStatus(element, key = "", error = false, value) {
+  setMessage(element, key, value);
+  element.hidden = !key;
   element.dataset.error = String(error);
 }
 
@@ -42,7 +58,7 @@ function renderRequestActions() {
 }
 
 function updateRequestCount() {
-  pendingLabel.textContent = "待处理请求（" + requests.size + "）";
+  setMessage(pendingLabel, "pendingCount", requests.size);
   requestList.disabled = requests.size < 2;
 }
 
@@ -51,18 +67,18 @@ function renderRequest() {
   pendingRequests.hidden = !request;
   updateRequestCount();
   requestBody.value = request?.draft ?? "";
-  showStatus(requestStatus, request?.error, true);
+  showStatus(requestStatus, request?.errorKey, true);
   renderRequestActions();
 }
 
-function setPhase(value, message, error = false) {
+function setPhase(value, messageKey, error = false, messageValue) {
   phase = value;
   endpoints.disabled = !settingsLoaded || phase !== "idle";
   startCapture.hidden = phase === "active" || phase === "stopping" || phase === "stop-failed";
   startCapture.disabled = endpoints.disabled;
   stopCapture.hidden = !startCapture.hidden;
   stopCapture.disabled = phase === "stopping";
-  showStatus(captureStatus, message, error);
+  showStatus(captureStatus, messageKey, error, messageValue);
   renderRequestActions();
 }
 
@@ -72,35 +88,35 @@ function clearRequests() {
   renderRequest();
 }
 
-function endCapture(message, error = false) {
+function endCapture(messageKey, error = false, messageValue) {
   const connection = port;
   port = null;
   connection?.disconnect();
   clearRequests();
-  setPhase("idle", message, error);
+  setPhase("idle", messageKey, error, messageValue);
 }
 
 function sendToBackground(message) {
   try {
     port.postMessage(message);
   } catch {
-    endCapture("与后台的连接已断开，请重新开始拦截。", true);
+    endCapture("backgroundDisconnected", true);
   }
 }
 
 function receiveMessage(message) {
   switch (message.type) {
     case "idle":
-      endCapture(message.message, message.error);
+      endCapture(message.messageKey, message.error, message.messageValue);
       break;
     case "active": {
       const connection = port;
       const rules = message.endpoints.join("\n");
       endpoints.value = rules;
-      setPhase("active", "正在拦截启动时选中的标签页。");
+      setPhase("active", "captureActive");
       chrome.storage.local.set({ endpointRules: rules }).catch(() => {
         if (phase === "active" && port === connection) {
-          showStatus(captureStatus, "正在拦截。接口地址保存失败。", true);
+          showStatus(captureStatus, "endpointsSaveFailed", true);
         }
       });
       break;
@@ -109,7 +125,7 @@ function receiveMessage(message) {
       const { requestId, endpoint, method, body } = message;
       const original = body.replace(/\r\n?/g, "\n");
       const option = new Option(method + " " + endpoint, requestId);
-      requests.set(requestId, { original, draft: original, option, sending: false, error: "" });
+      requests.set(requestId, { original, draft: original, option, sending: false, errorKey: "" });
       requestList.append(option);
       if (requests.size === 1) {
         renderRequest();
@@ -131,20 +147,16 @@ function receiveMessage(message) {
       } else {
         updateRequestCount();
       }
-      if (message.message) {
-        showStatus(captureStatus, message.message, true);
-      } else {
-        showStatus(captureStatus, "请求已继续发送。");
-      }
+      showStatus(captureStatus, message.expired ? "requestExpired" : "requestContinued", message.expired);
       break;
     }
     case "send-failed": {
       const request = requests.get(message.requestId);
       if (request) {
         request.sending = false;
-        request.error = message.message;
+        request.errorKey = message.messageKey;
         if (requestList.value === message.requestId) {
-          showStatus(requestStatus, request.error, true);
+          showStatus(requestStatus, request.errorKey, true);
           renderRequestActions();
         }
       }
@@ -154,7 +166,7 @@ function receiveMessage(message) {
       if (message.released) {
         clearRequests();
       }
-      setPhase("stop-failed", message.message, true);
+      setPhase("stop-failed", message.messageKey, true);
       break;
   }
 }
@@ -165,11 +177,11 @@ captureForm.addEventListener("submit", async (event) => {
     return;
   }
   const rules = endpoints.value;
-  setPhase("starting", "正在连接当前标签页……");
+  setPhase("starting", "captureStarting");
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!Number.isInteger(tab?.id) || tab.id < 0) {
-      endCapture("没有可拦截的标签页。", true);
+      endCapture("noTab", true);
       return;
     }
     const connection = chrome.runtime.connect({ name: "request-editor" });
@@ -178,17 +190,17 @@ captureForm.addEventListener("submit", async (event) => {
     connection.onDisconnect.addListener(() => {
       if (port === connection) {
         port = null;
-        endCapture("与后台的连接已断开，请重新开始拦截。", true);
+        endCapture("backgroundDisconnected", true);
       }
     });
     sendToBackground({ type: "start", tabId: tab.id, rules });
   } catch {
-    endCapture("无法打开请求拦截会话，请重试。", true);
+    endCapture("openCaptureFailed", true);
   }
 });
 
 stopCapture.addEventListener("click", () => {
-  setPhase("stopping", "正在停止拦截……");
+  setPhase("stopping", "captureStopping");
   sendToBackground({ type: "stop" });
 });
 
@@ -196,7 +208,7 @@ requestList.addEventListener("change", renderRequest);
 requestBody.addEventListener("input", () => {
   const request = requests.get(requestList.value);
   request.draft = requestBody.value;
-  request.error = "";
+  request.errorKey = "";
   showStatus(requestStatus);
   renderRequestActions();
 });
@@ -208,8 +220,8 @@ function resumeRequest(edited) {
     return;
   }
   request.sending = true;
-  request.error = "";
-  showStatus(requestStatus, "正在继续请求……");
+  request.errorKey = "";
+  showStatus(requestStatus, "requestResuming");
   renderRequestActions();
   sendToBackground({ type: "resume", requestId, body: edited ? request.draft : null });
 }
@@ -223,10 +235,24 @@ function applyTheme(value) {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 
+function applyLanguage(preference) {
+  language.value = preference === "zh-CN" || preference === "en" ? preference : "browser";
+  locale = resolveLanguage(language.value);
+  document.documentElement.lang = locale;
+  document.querySelectorAll("[data-i18n]").forEach(renderMessage);
+  for (const element of document.querySelectorAll("[data-i18n-title]")) {
+    element.title = translate(locale, element.dataset.i18nTitle);
+  }
+  for (const element of document.querySelectorAll("[data-i18n-label]")) {
+    element.setAttribute("aria-label", translate(locale, element.dataset.i18nLabel));
+  }
+}
+
 async function loadSettings() {
   applyTheme(savedTheme);
+  applyLanguage(savedLanguage);
   try {
-    const config = await chrome.storage.local.get(["endpointRules", "panelTheme"]);
+    const config = await chrome.storage.local.get(["endpointRules", "panelTheme", "panelLanguage"]);
     if (typeof config.endpointRules === "string") {
       endpoints.value = config.endpointRules;
     }
@@ -234,12 +260,16 @@ async function loadSettings() {
       savedTheme = config.panelTheme;
     }
     applyTheme(savedTheme);
+    applyLanguage(config.panelLanguage);
+    savedLanguage = language.value;
   } catch {
-    showStatus(captureStatus, "无法读取已保存的接口地址。", true);
-    showStatus(themeStatus, "无法读取已保存的主题。", true);
+    showStatus(captureStatus, "endpointsReadFailed", true);
+    showStatus(themeStatus, "themeReadFailed", true);
+    showStatus(languageStatus, "languageReadFailed", true);
   } finally {
     settingsLoaded = true;
     theme.disabled = false;
+    language.disabled = false;
     endpoints.disabled = false;
     startCapture.disabled = false;
   }
@@ -258,9 +288,25 @@ theme.addEventListener("change", async () => {
     savedTheme = value;
   } catch {
     applyTheme(savedTheme);
-    showStatus(themeStatus, "主题保存失败，请重试。", true);
+    showStatus(themeStatus, "themeSaveFailed", true);
   } finally {
     theme.disabled = false;
+  }
+});
+
+language.addEventListener("change", async () => {
+  const value = language.value;
+  language.disabled = true;
+  showStatus(languageStatus);
+  applyLanguage(value);
+  try {
+    await chrome.storage.local.set({ panelLanguage: value });
+    savedLanguage = value;
+  } catch {
+    applyLanguage(savedLanguage);
+    showStatus(languageStatus, "languageSaveFailed", true);
+  } finally {
+    language.disabled = false;
   }
 });
 
@@ -289,7 +335,7 @@ function compareVersions(first, second) {
 
 checkUpdate.addEventListener("click", async () => {
   checkUpdate.disabled = true;
-  showStatus(updateStatus, "正在检查版本……");
+  showStatus(updateStatus, "updateChecking");
   try {
     const response = await fetch(remoteManifest, {
       cache: "no-store",
@@ -297,7 +343,7 @@ checkUpdate.addEventListener("click", async () => {
       signal: AbortSignal.timeout(10000),
     });
     if (response.status === 404) {
-      showStatus(updateStatus, "GitHub main 分支尚无该插件的版本文件。");
+      showStatus(updateStatus, "updateMissing");
       return;
     }
     if (!response.ok) {
@@ -306,14 +352,14 @@ checkUpdate.addEventListener("click", async () => {
     const { version } = await response.json();
     const comparison = compareVersions(version, installedVersion);
     if (comparison > 0) {
-      showStatus(updateStatus, "发现新版本 " + version + "。");
+      showStatus(updateStatus, "updateFound", false, version);
     } else if (comparison < 0) {
-      showStatus(updateStatus, "本地版本较新，GitHub 上为 " + version + "。");
+      showStatus(updateStatus, "updateLocalNewer", false, version);
     } else {
-      showStatus(updateStatus, "当前已是最新版本。");
+      showStatus(updateStatus, "updateCurrent");
     }
   } catch {
-    showStatus(updateStatus, "无法获取 GitHub 版本，请检查网络后重试。", true);
+    showStatus(updateStatus, "updateFailed", true);
   } finally {
     checkUpdate.disabled = false;
   }

@@ -1,0 +1,8 @@
+{
+  "extensionName": {
+    "message": "网页请求编辑器"
+  },
+  "extensionDescription": {
+    "message": "按接口地址暂停网页的 Fetch 和 XHR 请求，在发送前编辑请求体。"
+  }
+}

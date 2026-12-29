@@ -26,13 +26,13 @@ function readEndpoints(input) {
       }
       endpoints.add(endpointOf(url));
     } catch {
-      throw new Error("第 " + (index + 1) + " 行请输入省略用户名和密码的完整 HTTP(S) 地址。");
+      return { messageKey: "invalidEndpoint", messageValue: index + 1 };
     }
   }
   if (!endpoints.size) {
-    throw new Error("请填写至少一个接口地址。");
+    return { messageKey: "missingEndpoint" };
   }
-  return endpoints;
+  return { endpoints };
 }
 
 function interceptionPatterns(endpoints) {
@@ -112,7 +112,7 @@ function send(editor, message) {
   }
 }
 
-function finishCapture(capture, message, error = false) {
+function finishCapture(capture, messageKey, error = false) {
   const { editor, target } = capture;
   if (editor.capture !== capture) {
     return;
@@ -120,10 +120,10 @@ function finishCapture(capture, message, error = false) {
   captures.delete(target.tabId);
   capture.pending.clear();
   editor.capture = null;
-  send(editor, { type: "idle", message, error });
+  send(editor, { type: "idle", messageKey, error });
 }
 
-async function stopCapture(capture, message = "拦截已停止。", error = false) {
+async function stopCapture(capture, messageKey = "captureStopped", error = false) {
   if (capture.phase === "stopping" || capture.editor.capture !== capture) {
     return;
   }
@@ -151,14 +151,12 @@ async function stopCapture(capture, message = "拦截已停止。", error = fals
       send(capture.editor, {
         type: "stop-failed",
         released,
-        message: released
-          ? "请求已放行。请重试停止拦截，或通过浏览器的调试提示断开连接。"
-          : "请重试停止拦截，或通过浏览器的调试提示断开连接。",
+        messageKey: released ? "detachFailedAfterRelease" : "detachFailed",
       });
       return;
     }
   }
-  finishCapture(capture, message, error);
+  finishCapture(capture, messageKey, error);
 }
 
 function closeEditor(editor) {
@@ -174,19 +172,17 @@ async function startCapture(editor, { tabId, rules }) {
     return;
   }
   if (!Number.isInteger(tabId) || tabId < 0 || typeof rules !== "string") {
-    send(editor, { type: "idle", message: "请在普通网页打开侧边栏后重试。", error: true });
+    send(editor, { type: "idle", messageKey: "pageUnavailable", error: true });
     return;
   }
   if (captures.has(tabId)) {
-    send(editor, { type: "idle", message: "这个标签页已有请求编辑会话。", error: true });
+    send(editor, { type: "idle", messageKey: "captureAlreadyActive", error: true });
     return;
   }
 
-  let endpoints;
-  try {
-    endpoints = readEndpoints(rules);
-  } catch (error) {
-    send(editor, { type: "idle", message: error.message, error: true });
+  const { endpoints, messageKey, messageValue } = readEndpoints(rules);
+  if (!endpoints) {
+    send(editor, { type: "idle", messageKey, messageValue, error: true });
     return;
   }
   const target = { tabId };
@@ -197,7 +193,7 @@ async function startCapture(editor, { tabId, rules }) {
   try {
     await chrome.debugger.attach(target, "1.3");
   } catch {
-    finishCapture(capture, "无法连接当前标签页。请确认网页可调试，并关闭同标签页的开发者工具后重试。", true);
+    finishCapture(capture, "attachFailed", true);
     return;
   }
   if (editor.capture !== capture) {
@@ -209,7 +205,7 @@ async function startCapture(editor, { tabId, rules }) {
       await chrome.debugger.sendCommand(target, "Fetch.enable", { patterns: interceptionPatterns(endpoints) });
     }
   } catch {
-    await stopCapture(capture, "无法启用请求拦截。", true);
+    await stopCapture(capture, "enableCaptureFailed", true);
     return;
   }
   if (editor.capture !== capture) {
@@ -232,7 +228,7 @@ async function passThrough(capture, requestId) {
     await chrome.debugger.sendCommand(capture.target, "Fetch.continueRequest", { requestId });
   } catch (error) {
     if (capture.phase === "active" && !requestExpired(error)) {
-      await stopCapture(capture, "浏览器无法放行请求，拦截已停止。", true);
+      await stopCapture(capture, "releaseFailed", true);
     }
   }
 }
@@ -247,25 +243,25 @@ async function resumeRequest(capture, { requestId, body }) {
     try {
       command.postData = encodeBody(body);
     } catch {
-      send(capture.editor, { type: "send-failed", requestId, message: "请求体大小上限为 1 MiB。" });
+      send(capture.editor, { type: "send-failed", requestId, messageKey: "bodyTooLarge" });
       return;
     }
   }
 
   pending.sending = true;
-  let message = "";
+  let expired = false;
   try {
     await chrome.debugger.sendCommand(capture.target, "Fetch.continueRequest", command);
   } catch (error) {
     if (!requestExpired(error)) {
       pending.sending = false;
-      send(capture.editor, { type: "send-failed", requestId, message: "浏览器未能继续发送该请求，请重试。" });
+      send(capture.editor, { type: "send-failed", requestId, messageKey: "requestResumeFailed" });
       return;
     }
-    message = "网页已取消该请求，或请求已失效。";
+    expired = true;
   }
   capture.pending.delete(requestId);
-  send(capture.editor, { type: "finished", requestId, message });
+  send(capture.editor, { type: "finished", requestId, expired });
 }
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -313,8 +309,6 @@ chrome.debugger.onEvent.addListener((target, method, params) => {
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
   const capture = captures.get(tabId);
   if (capture) {
-    finishCapture(capture, reason === "target_closed"
-      ? "标签页已关闭，拦截已停止。"
-      : "浏览器调试连接已断开，拦截已停止。");
+    finishCapture(capture, reason === "target_closed" ? "debuggerTargetClosed" : "debuggerDisconnected");
   }
 });

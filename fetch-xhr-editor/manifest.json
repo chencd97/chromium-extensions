@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "网页请求编辑器",
-  "version": "1.0.0",
-  "description": "按接口地址暂停网页的 Fetch 和 XHR 请求，在发送前编辑请求体。",
+  "name": "__MSG_extensionName__",
+  "version": "1.0.1",
+  "description": "__MSG_extensionDescription__",
+  "default_locale": "en",
   "minimum_chrome_version": "118",
   "homepage_url": "https://github.com/chencd97/chromium-extensions",
   "permissions": ["debugger", "sidePanel", "storage"],
@@ -17,7 +18,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "网页请求编辑器",
+    "default_title": "__MSG_extensionName__",
     "default_icon": {
       "16": "icon-16.png",
       "32": "icon-32.png",
