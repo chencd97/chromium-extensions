@@ -6,6 +6,7 @@ const maxPending = 20;
 const responseMessageChunkSize = 256 * 1024;
 const browserManagedHeaders = new Set(["host", "content-length", "transfer-encoding"]);
 const responseFramingHeaders = new Set(["content-encoding", "content-length", "transfer-encoding", "trailer"]);
+const errorResponseCodes = new Set([504, 500, 404, 403, 401]);
 const charsetParameter = /;\s*charset\s*=\s*(?:"([^"]*)"|([^;"\s]+))/i;
 const captures = new Map();
 
@@ -380,6 +381,24 @@ function responseCommand(pending, edits) {
   return { method: "Fetch.fulfillRequest", command };
 }
 
+function emptyErrorResponseCommand(pending, responseCode) {
+  if (!pending.response || !errorResponseCodes.has(responseCode)) {
+    return { messageKey: "invalidErrorResponseCode" };
+  }
+  const responseHeaders = pending.headers.filter(({ name }) => name.toLowerCase().startsWith("access-control-"));
+  responseHeaders.push({ name: "Content-Length", value: "0" }, { name: "Cache-Control", value: "no-store" });
+  return {
+    method: "Fetch.fulfillRequest",
+    command: {
+      requestId: pending.requestId,
+      responseCode,
+      responseHeaders,
+      // Omitting body at the response stage would reuse the original body.
+      body: "",
+    },
+  };
+}
+
 async function sendResumeCommand(capture, { method, command }) {
   try {
     await chrome.debugger.sendCommand(capture.target, method, command);
@@ -393,14 +412,19 @@ async function sendResumeCommand(capture, { method, command }) {
   }
 }
 
-async function resumeItem(capture, { itemId, edits }) {
+async function resumeItem(capture, { itemId, edits, errorResponseCode }) {
   const pending = capture?.pending.get(itemId);
   if (!pending || pending.sending || pending.reading || capture.phase !== "active") {
     return;
   }
-  const operation = pending.response
-    ? responseCommand(pending, edits)
-    : requestCommand(pending, edits, capture.interceptResponses);
+  let operation;
+  if (errorResponseCode !== undefined) {
+    operation = emptyErrorResponseCommand(pending, errorResponseCode);
+  } else if (pending.response) {
+    operation = responseCommand(pending, edits);
+  } else {
+    operation = requestCommand(pending, edits, capture.interceptResponses);
+  }
   if (operation.messageKey) {
     const { messageKey, messageValue } = operation;
     send(capture.editor, { type: "send-failed", itemId, messageKey, messageValue });
@@ -420,7 +444,7 @@ async function resumeItem(capture, { itemId, edits }) {
     expired = true;
   }
   capture.pending.delete(itemId);
-  send(capture.editor, { type: "finished", itemId, expired });
+  send(capture.editor, { type: "finished", itemId, expired, errorResponseCode });
 }
 
 function responseTextCharset(request, status, headers) {

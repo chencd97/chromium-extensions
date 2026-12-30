@@ -69,6 +69,16 @@
           <button id="release-response" type="button" data-i18n="releaseResponse" disabled></button>
           <button id="release-edited-response" class="primary" type="button" data-i18n="releaseEditedResponse" disabled></button>
         </div>
+        <fieldset id="error-response-actions" disabled>
+          <legend data-i18n="emptyErrorResponse"></legend>
+          <div class="actions">
+            <button type="button" data-error-response-code="504" data-i18n="errorResponse504"></button>
+            <button type="button" data-error-response-code="500" data-i18n="errorResponse500"></button>
+            <button type="button" data-error-response-code="404" data-i18n="errorResponse404"></button>
+            <button type="button" data-error-response-code="403" data-i18n="errorResponse403"></button>
+            <button type="button" data-error-response-code="401" data-i18n="errorResponse401"></button>
+          </div>
+        </fieldset>
       </div>
       <p id="request-status" class="hint" role="status" hidden></p>
       <p class="hint" data-i18n="releaseHint"></p>

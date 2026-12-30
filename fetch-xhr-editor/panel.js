@@ -27,6 +27,7 @@ const responseBody = document.querySelector("#response-body");
 const responseBodyUnavailable = document.querySelector("#response-body-unavailable");
 const releaseResponse = document.querySelector("#release-response");
 const releaseEditedResponse = document.querySelector("#release-edited-response");
+const errorResponseActions = document.querySelector("#error-response-actions");
 const requestStatus = document.querySelector("#request-status");
 const settings = document.querySelector("#settings");
 const theme = document.querySelector("#theme");
@@ -82,6 +83,7 @@ function renderPendingActions() {
   sendEdited.disabled = !canSendRequest || !hasEdits;
   releaseResponse.disabled = !canReleaseResponse;
   releaseEditedResponse.disabled = !canReleaseResponse || !hasEdits;
+  errorResponseActions.disabled = !canReleaseResponse;
 }
 
 function updatePendingCount() {
@@ -245,8 +247,11 @@ function receiveMessage(message) {
       } else {
         updatePendingCount();
       }
-      const successKey = item.response ? "responseContinued" : "requestContinued";
-      showStatus(captureStatus, message.expired ? "requestExpired" : successKey, message.expired);
+      let successKey = item.response ? "responseContinued" : "requestContinued";
+      if (message.errorResponseCode !== undefined) {
+        successKey = "errorResponseSent";
+      }
+      showStatus(captureStatus, message.expired ? "requestExpired" : successKey, message.expired, message.errorResponseCode);
       break;
     }
     case "send-failed": {
@@ -318,7 +323,7 @@ for (const [field, input] of [...Object.entries(requestFields), ["headers", resp
   });
 }
 
-function resumeItem(edited) {
+function resumeItem(edited, errorResponseCode) {
   const itemId = pendingList.value;
   const item = pendingItems.get(itemId);
   if (!item || item.sending || item.reading || phase !== "active") {
@@ -343,13 +348,16 @@ function resumeItem(edited) {
       }
     }
   }
-  sendToBackground({ type: "resume", itemId, edits });
+  sendToBackground({ type: "resume", itemId, edits, errorResponseCode });
 }
 
 sendOriginal.addEventListener("click", () => resumeItem(false));
 sendEdited.addEventListener("click", () => resumeItem(true));
 releaseResponse.addEventListener("click", () => resumeItem(false));
 releaseEditedResponse.addEventListener("click", () => resumeItem(true));
+for (const button of errorResponseActions.querySelectorAll("[data-error-response-code]")) {
+  button.addEventListener("click", () => resumeItem(false, Number(button.dataset.errorResponseCode)));
+}
 
 function applyTheme(value) {
   theme.value = value;
