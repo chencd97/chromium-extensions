@@ -20,6 +20,10 @@
       <textarea id="endpoints" rows="3" aria-describedby="endpoint-hint"
         placeholder="https://example.com/api/items" spellcheck="false" disabled></textarea>
       <p id="endpoint-hint" class="hint" data-i18n="endpointHint"></p>
+      <label class="checkbox-row">
+        <input id="intercept-responses" type="checkbox" disabled>
+        <span data-i18n="interceptResponses"></span>
+      </label>
       <div class="actions">
         <button id="start-capture" class="primary" type="submit" data-i18n="startCapture" disabled></button>
         <button id="stop-capture" type="button" data-i18n="stopCapture" hidden></button>
@@ -30,11 +34,41 @@
     <section id="pending-requests" class="card" aria-labelledby="pending-label" hidden>
       <label id="pending-label" for="request-list" data-i18n="pendingCount" data-i18n-value="0"></label>
       <select id="request-list"></select>
-      <label for="request-body" data-i18n="requestBody"></label>
-      <textarea id="request-body" rows="10" spellcheck="false" autocomplete="off"></textarea>
-      <div class="actions">
-        <button id="send-original" type="button" data-i18n="sendOriginal"></button>
-        <button id="send-edited" class="primary" type="button" data-i18n="sendEdited" disabled></button>
+      <div id="request-editor" class="editor-fields">
+        <label for="request-headers" data-i18n="requestHeaders"></label>
+        <textarea id="request-headers" rows="5" spellcheck="false" autocomplete="off"
+          aria-describedby="headers-hint"></textarea>
+        <p id="headers-hint" class="hint" data-i18n="headersHint"></p>
+        <div id="query-editor" class="editor-fields" hidden>
+          <label for="request-query" data-i18n="requestQuery"></label>
+          <textarea id="request-query" rows="2" spellcheck="false" autocomplete="off"
+            aria-describedby="query-hint"></textarea>
+          <p id="query-hint" class="hint" data-i18n="queryHint"></p>
+        </div>
+        <div id="body-editor" class="editor-fields" hidden>
+          <label for="request-body" data-i18n="requestBody"></label>
+          <textarea id="request-body" rows="8" spellcheck="false" autocomplete="off"></textarea>
+        </div>
+        <p id="body-unavailable" class="hint" data-i18n="requestBodyUnavailable" hidden></p>
+        <div class="actions">
+          <button id="send-original" type="button" data-i18n="sendOriginal"></button>
+          <button id="send-edited" class="primary" type="button" data-i18n="sendEdited" disabled></button>
+        </div>
+      </div>
+      <div id="response-editor" class="editor-fields" hidden>
+        <label id="response-label" for="response-headers" data-i18n="responseHeaders"></label>
+        <textarea id="response-headers" rows="5" spellcheck="false" autocomplete="off"
+          aria-describedby="response-headers-hint"></textarea>
+        <p id="response-headers-hint" class="hint" data-i18n="responseHeadersHint"></p>
+        <div id="response-body-editor" class="editor-fields" hidden>
+          <label for="response-body" data-i18n="responseBody"></label>
+          <textarea id="response-body" rows="10" spellcheck="false" autocomplete="off"></textarea>
+        </div>
+        <p id="response-body-unavailable" class="hint" data-i18n="responseBodyUnavailable" hidden></p>
+        <div class="actions">
+          <button id="release-response" type="button" data-i18n="releaseResponse" disabled></button>
+          <button id="release-edited-response" class="primary" type="button" data-i18n="releaseEditedResponse" disabled></button>
+        </div>
       </div>
       <p id="request-status" class="hint" role="status" hidden></p>
       <p class="hint" data-i18n="releaseHint"></p>
