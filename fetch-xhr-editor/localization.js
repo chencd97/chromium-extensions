@@ -24,6 +24,12 @@
     responseBody: ["响应体", "Response body"],
     releaseResponse: ["原样放行", "Release original"],
     releaseEditedResponse: ["修改后放行", "Release edited"],
+    emptyErrorResponse: ["模拟错误响应（空正文）", "Simulate an empty error response"],
+    errorResponse504: ["504 网关超时", "504 Gateway Timeout"],
+    errorResponse500: ["500 服务器内部错误", "500 Internal Server Error"],
+    errorResponse404: ["404 未找到", "404 Not Found"],
+    errorResponse403: ["403 禁止访问", "403 Forbidden"],
+    errorResponse401: ["401 未认证", "401 Unauthorized"],
     releaseHint: ["停止拦截或关闭侧边栏会原样放行待处理的请求与响应。", "Stopping interception or closing the side panel resumes pending requests and responses as received."],
 
     captureStarting: ["正在连接当前标签页……", "Connecting to the current tab…"],
@@ -60,6 +66,8 @@
     responseEncodeFailed: ["无法编码修改后的响应体，请缩短内容或选择原样放行。", "Couldn't encode the edited response body. Shorten it or release the original response."],
     responseResuming: ["正在放行响应……", "Releasing the response…"],
     responseContinued: ["响应已放行。", "The response was released."],
+    errorResponseSent: ["已向网页返回 HTTP {0} 空响应。", "Returned an empty HTTP {0} response to the page."],
+    invalidErrorResponseCode: ["无法模拟这个 HTTP 状态码。", "This HTTP status code cannot be simulated."],
     responseResumeFailed: ["浏览器未能放行该响应，请重试。", "The browser couldn't release that response. Try again."],
 
     theme: ["主题", "Theme"],
