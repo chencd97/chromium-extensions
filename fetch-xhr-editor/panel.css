@@ -83,6 +83,23 @@ main {
   flex-wrap: wrap;
 }
 
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.checkbox-row input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.editor-fields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
 label {
   font-weight: 600;
 }

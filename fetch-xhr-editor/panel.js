@@ -1,15 +1,32 @@
 const { resolveLanguage, translate } = globalThis.requestEditorI18n;
 const captureForm = document.querySelector("#capture-form");
 const endpoints = document.querySelector("#endpoints");
+const interceptResponses = document.querySelector("#intercept-responses");
 const startCapture = document.querySelector("#start-capture");
 const stopCapture = document.querySelector("#stop-capture");
 const captureStatus = document.querySelector("#capture-status");
 const pendingRequests = document.querySelector("#pending-requests");
 const pendingLabel = document.querySelector("#pending-label");
-const requestList = document.querySelector("#request-list");
-const requestBody = document.querySelector("#request-body");
+const pendingList = document.querySelector("#request-list");
+const requestEditor = document.querySelector("#request-editor");
+const queryEditor = document.querySelector("#query-editor");
+const bodyEditor = document.querySelector("#body-editor");
+const bodyUnavailable = document.querySelector("#body-unavailable");
+const requestFields = {
+  headers: document.querySelector("#request-headers"),
+  query: document.querySelector("#request-query"),
+  body: document.querySelector("#request-body"),
+};
 const sendOriginal = document.querySelector("#send-original");
 const sendEdited = document.querySelector("#send-edited");
+const responseEditor = document.querySelector("#response-editor");
+const responseLabel = document.querySelector("#response-label");
+const responseHeaders = document.querySelector("#response-headers");
+const responseBodyEditor = document.querySelector("#response-body-editor");
+const responseBody = document.querySelector("#response-body");
+const responseBodyUnavailable = document.querySelector("#response-body-unavailable");
+const releaseResponse = document.querySelector("#release-response");
+const releaseEditedResponse = document.querySelector("#release-edited-response");
 const requestStatus = document.querySelector("#request-status");
 const settings = document.querySelector("#settings");
 const theme = document.querySelector("#theme");
@@ -22,7 +39,8 @@ const updateStatus = document.querySelector("#update-status");
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
 const installedVersion = chrome.runtime.getManifest().version;
 const remoteManifest = "https://raw.githubusercontent.com/chencd97/chromium-extensions/main/fetch-xhr-editor/manifest.json";
-const requests = new Map();
+const responseMessageChunkSize = 256 * 1024;
+const pendingItems = new Map();
 let port = null;
 let phase = "idle";
 let settingsLoaded = false;
@@ -49,58 +67,96 @@ function showStatus(element, key = "", error = false, value) {
   element.dataset.error = String(error);
 }
 
-function renderRequestActions() {
-  const request = requests.get(requestList.value);
-  const canSend = phase === "active" && request && !request.sending;
-  requestBody.readOnly = !canSend;
-  sendOriginal.disabled = !canSend;
-  sendEdited.disabled = !canSend || request.draft === request.original;
+function renderPendingActions() {
+  const item = pendingItems.get(pendingList.value);
+  const canResume = phase === "active" && item && !item.sending && !item.reading;
+  const canSendRequest = canResume && !item.response;
+  const canReleaseResponse = canResume && item.response;
+  const hasEdits = canResume && Object.keys(item.draft).some((field) => item.draft[field] !== item.original[field]);
+  for (const input of Object.values(requestFields)) {
+    input.readOnly = !canSendRequest;
+  }
+  responseHeaders.readOnly = !canReleaseResponse;
+  responseBody.readOnly = !canReleaseResponse;
+  sendOriginal.disabled = !canSendRequest;
+  sendEdited.disabled = !canSendRequest || !hasEdits;
+  releaseResponse.disabled = !canReleaseResponse;
+  releaseEditedResponse.disabled = !canReleaseResponse || !hasEdits;
 }
 
-function updateRequestCount() {
-  setMessage(pendingLabel, "pendingCount", requests.size);
-  requestList.disabled = requests.size < 2;
+function updatePendingCount() {
+  setMessage(pendingLabel, "pendingCount", pendingItems.size);
+  pendingList.disabled = pendingItems.size < 2;
 }
 
-function renderRequest() {
-  const request = requests.get(requestList.value);
-  pendingRequests.hidden = !request;
-  updateRequestCount();
-  requestBody.value = request?.draft ?? "";
-  showStatus(requestStatus, request?.errorKey, true);
-  renderRequestActions();
+function renderPendingStatus(item) {
+  if (item?.sending) {
+    showStatus(requestStatus, item.response ? "responseResuming" : "requestResuming");
+  } else if (item?.reading) {
+    showStatus(requestStatus, "responseReading");
+  } else {
+    showStatus(requestStatus, item?.errorKey, true, item?.errorValue);
+  }
+}
+
+function renderPendingItem() {
+  const item = pendingItems.get(pendingList.value);
+  const requestDraft = item?.response ? null : item?.draft;
+  const responseDraft = item?.response ? item.draft : null;
+  pendingRequests.hidden = !item;
+  updatePendingCount();
+  requestEditor.hidden = !requestDraft;
+  queryEditor.hidden = !requestDraft || requestDraft.query === null;
+  bodyEditor.hidden = !requestDraft || requestDraft.body === null;
+  bodyUnavailable.hidden = !requestDraft || requestDraft.query !== null || requestDraft.body !== null;
+  for (const [field, input] of Object.entries(requestFields)) {
+    input.value = requestDraft?.[field] ?? "";
+  }
+  responseEditor.hidden = !responseDraft;
+  if (responseDraft) {
+    setMessage(responseLabel, "responseHeaders", item.statusCode);
+  }
+  responseHeaders.value = responseDraft?.headers ?? "";
+  responseBodyEditor.hidden = !responseDraft || responseDraft.body === null;
+  responseBodyUnavailable.hidden = !responseDraft || item.reading || responseDraft.body !== null;
+  responseBody.value = responseDraft?.body ?? "";
+  renderPendingStatus(item);
+  renderPendingActions();
 }
 
 function setPhase(value, messageKey, error = false, messageValue) {
   phase = value;
   endpoints.disabled = !settingsLoaded || phase !== "idle";
+  interceptResponses.disabled = endpoints.disabled;
   startCapture.hidden = phase === "active" || phase === "stopping" || phase === "stop-failed";
   startCapture.disabled = endpoints.disabled;
   stopCapture.hidden = !startCapture.hidden;
   stopCapture.disabled = phase === "stopping";
   showStatus(captureStatus, messageKey, error, messageValue);
-  renderRequestActions();
+  renderPendingActions();
 }
 
-function clearRequests() {
-  requests.clear();
-  requestList.replaceChildren();
-  renderRequest();
+function clearPendingItems() {
+  pendingItems.clear();
+  pendingList.replaceChildren();
+  renderPendingItem();
 }
 
 function endCapture(messageKey, error = false, messageValue) {
   const connection = port;
   port = null;
   connection?.disconnect();
-  clearRequests();
+  clearPendingItems();
   setPhase("idle", messageKey, error, messageValue);
 }
 
 function sendToBackground(message) {
   try {
     port.postMessage(message);
+    return true;
   } catch {
     endCapture("backgroundDisconnected", true);
+    return false;
   }
 }
 
@@ -122,49 +178,93 @@ function receiveMessage(message) {
       break;
     }
     case "paused": {
-      const { requestId, endpoint, method, body } = message;
-      const original = body.replace(/\r\n?/g, "\n");
-      const option = new Option(method + " " + endpoint, requestId);
-      requests.set(requestId, { original, draft: original, option, sending: false, errorKey: "" });
-      requestList.append(option);
-      if (requests.size === 1) {
-        renderRequest();
+      const { itemId, endpoint, method, headers, query, body, responseStatusCode, reading } = message;
+      const response = responseStatusCode !== undefined;
+      const requestLabel = method + " " + endpoint;
+      const label = response ? "HTTP " + responseStatusCode + " · " + requestLabel : requestLabel;
+      const option = new Option(label, itemId);
+      const original = { headers, body: typeof body === "string" ? body.replace(/\r\n?/g, "\n") : null };
+      if (!response) {
+        original.query = query;
+      }
+      const item = { option, response, original, draft: { ...original }, sending: false, errorKey: "" };
+      if (response) {
+        item.statusCode = responseStatusCode;
+        item.reading = reading;
+        if (reading) {
+          item.bodyChunks = [];
+        }
+      }
+      pendingItems.set(itemId, item);
+      pendingList.append(option);
+      if (pendingItems.size === 1) {
+        renderPendingItem();
       } else {
-        updateRequestCount();
+        updatePendingCount();
+      }
+      break;
+    }
+    case "response-body-chunk": {
+      const item = pendingItems.get(message.itemId);
+      if (item?.reading) {
+        item.bodyChunks.push(message.chunk);
+      }
+      break;
+    }
+    case "response-body": {
+      const item = pendingItems.get(message.itemId);
+      if (item?.reading) {
+        let body = null;
+        if (message.available) {
+          try {
+            body = item.bodyChunks.join("").replace(/\r\n?/g, "\n");
+          } catch {
+            // The original response is still available when a body exceeds the panel's capacity.
+          }
+        }
+        item.original.body = body;
+        item.draft.body = body;
+        delete item.bodyChunks;
+        item.reading = false;
+        if (pendingList.value === message.itemId) {
+          renderPendingItem();
+        }
       }
       break;
     }
     case "finished": {
-      const request = requests.get(message.requestId);
-      if (!request) {
+      const item = pendingItems.get(message.itemId);
+      if (!item) {
         break;
       }
-      const wasSelected = requestList.value === message.requestId;
-      requests.delete(message.requestId);
-      request.option.remove();
+      const wasSelected = pendingList.value === message.itemId;
+      pendingItems.delete(message.itemId);
+      item.option.remove();
       if (wasSelected) {
-        renderRequest();
+        renderPendingItem();
       } else {
-        updateRequestCount();
+        updatePendingCount();
       }
-      showStatus(captureStatus, message.expired ? "requestExpired" : "requestContinued", message.expired);
+      const successKey = item.response ? "responseContinued" : "requestContinued";
+      showStatus(captureStatus, message.expired ? "requestExpired" : successKey, message.expired);
       break;
     }
     case "send-failed": {
-      const request = requests.get(message.requestId);
-      if (request) {
-        request.sending = false;
-        request.errorKey = message.messageKey;
-        if (requestList.value === message.requestId) {
-          showStatus(requestStatus, request.errorKey, true);
-          renderRequestActions();
+      const item = pendingItems.get(message.itemId);
+      if (item) {
+        item.sending = false;
+        item.errorKey = message.messageKey;
+        item.errorValue = message.messageValue;
+        if (pendingList.value === message.itemId) {
+          renderPendingStatus(item);
+          renderPendingActions();
         }
       }
       break;
     }
     case "stop-failed":
       if (message.released) {
-        clearRequests();
+        clearPendingItems();
       }
       setPhase("stop-failed", message.messageKey, true);
       break;
@@ -193,7 +293,7 @@ captureForm.addEventListener("submit", async (event) => {
         endCapture("backgroundDisconnected", true);
       }
     });
-    sendToBackground({ type: "start", tabId: tab.id, rules });
+    sendToBackground({ type: "start", tabId: tab.id, rules, interceptResponses: interceptResponses.checked });
   } catch {
     endCapture("openCaptureFailed", true);
   }
@@ -204,30 +304,52 @@ stopCapture.addEventListener("click", () => {
   sendToBackground({ type: "stop" });
 });
 
-requestList.addEventListener("change", renderRequest);
-requestBody.addEventListener("input", () => {
-  const request = requests.get(requestList.value);
-  request.draft = requestBody.value;
-  request.errorKey = "";
-  showStatus(requestStatus);
-  renderRequestActions();
-});
-
-function resumeRequest(edited) {
-  const requestId = requestList.value;
-  const request = requests.get(requestId);
-  if (!request || request.sending || phase !== "active") {
-    return;
-  }
-  request.sending = true;
-  request.errorKey = "";
-  showStatus(requestStatus, "requestResuming");
-  renderRequestActions();
-  sendToBackground({ type: "resume", requestId, body: edited ? request.draft : null });
+pendingList.addEventListener("change", renderPendingItem);
+for (const [field, input] of [...Object.entries(requestFields), ["headers", responseHeaders], ["body", responseBody]]) {
+  input.addEventListener("input", () => {
+    const item = pendingItems.get(pendingList.value);
+    if (!item?.draft) {
+      return;
+    }
+    item.draft[field] = input.value;
+    item.errorKey = "";
+    renderPendingStatus(item);
+    renderPendingActions();
+  });
 }
 
-sendOriginal.addEventListener("click", () => resumeRequest(false));
-sendEdited.addEventListener("click", () => resumeRequest(true));
+function resumeItem(edited) {
+  const itemId = pendingList.value;
+  const item = pendingItems.get(itemId);
+  if (!item || item.sending || item.reading || phase !== "active") {
+    return;
+  }
+  let edits = null;
+  if (edited && item.draft) {
+    edits = Object.fromEntries(Object.entries(item.draft).filter(([field, value]) => value !== item.original[field]));
+  }
+  item.sending = true;
+  item.errorKey = "";
+  renderPendingStatus(item);
+  renderPendingActions();
+  if (item.response && typeof edits?.body === "string") {
+    const body = edits.body;
+    delete edits.body;
+    edits.bodyChanged = true;
+    for (let offset = 0; offset < body.length; offset += responseMessageChunkSize) {
+      const chunk = body.slice(offset, offset + responseMessageChunkSize);
+      if (!sendToBackground({ type: "response-edit-chunk", itemId, chunk })) {
+        return;
+      }
+    }
+  }
+  sendToBackground({ type: "resume", itemId, edits });
+}
+
+sendOriginal.addEventListener("click", () => resumeItem(false));
+sendEdited.addEventListener("click", () => resumeItem(true));
+releaseResponse.addEventListener("click", () => resumeItem(false));
+releaseEditedResponse.addEventListener("click", () => resumeItem(true));
 
 function applyTheme(value) {
   theme.value = value;
@@ -271,6 +393,7 @@ async function loadSettings() {
     theme.disabled = false;
     language.disabled = false;
     endpoints.disabled = false;
+    interceptResponses.disabled = false;
     startCapture.disabled = false;
   }
 }
